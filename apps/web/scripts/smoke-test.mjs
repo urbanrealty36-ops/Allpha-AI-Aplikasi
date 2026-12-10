@@ -530,7 +530,9 @@ assert.ok(authFlowSourceUiCopy02.includes("skillsLoading") && authFlowSourceUiCo
 
 const liveStageRoute = readFileSync(new URL("../app/live/page.tsx", import.meta.url), "utf8");
 const liveStageComponent = readFileSync(new URL("../components/reference-ui/LiveExperienceStage.tsx", import.meta.url), "utf8");
-assert.ok(liveStageRoute.includes("liveStateAvailable={false}"), "Live Stage route must remain fail-closed until canonical session API is wired");
+assert.ok(liveStageRoute.includes("useLiveStage(selectedId)") && liveStageRoute.includes("liveStateAvailable={Boolean(binding && joined)}") && liveStageRoute.includes("useLiveMedia(selectedId, mediaEnabled)"), "Live Stage route must bind the canonical /v1/live session control plane and LiveKit media, and stay fail-closed for non-members");
+const liveStageHook = readFileSync(new URL("../lib/use-live-stage.ts", import.meta.url), "utf8");
+assert.ok(liveStageHook.includes("/v1/live/sessions/") && liveStageHook.includes("idempotency_key") && !liveStageHook.includes(".from("), "Live Stage state must sync through FastAPI with idempotent writes, never direct Supabase table access");
 assert.ok(liveStageComponent.includes("Belum ada sesi atau pesan Live"), "Live Stage must show a canonical empty state rather than sample chat");
 assert.doesNotMatch(liveStageComponent, /picsum\.photos|2430|3840|Raka Pratama/, "Live Stage must not seed demo viewers, likes or chat identities");
 

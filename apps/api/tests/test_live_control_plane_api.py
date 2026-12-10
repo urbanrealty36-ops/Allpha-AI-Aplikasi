@@ -250,3 +250,22 @@ def test_migration_keeps_service_role_only_writes_and_role_gates():
     assert "and v_participant.participant_role not in ('host','cohost','speaker') then" in sql
     assert "LIVE_MEDIA_PROVIDER_NOT_APPROVED" in sql
     assert "LIVE_CHAT_SLOW_MODE" in sql and "LIVE_CHAT_MUTED" in sql
+
+
+def test_people_search_sanitizes_query_and_excludes_caller(monkeypatch, as_user):
+    captured = {}
+
+    async def fake_db(method, table, params=None, **_kwargs):
+        captured.update(params or {})
+        return [{"id": VIEWER, "username": "rina", "display_name": "Rina", "avatar_url": None}]
+
+    monkeypatch.setattr(live_api, "_db", fake_db)
+    as_user(HOST)
+    client = TestClient(app)
+    response = client.get("/v1/live/people", params={"q": "ri*na),or(x"})
+    assert response.status_code == 200, response.text
+    assert response.json()["items"][0]["id"] == VIEWER
+    assert captured["or"] == "(username.ilike.*rinaorx*,display_name.ilike.*rinaorx*)"
+    assert captured["id"] == f"neq.{HOST}"
+    assert captured["visibility"] == "eq.public" and captured["account_status"] == "eq.active"
+    assert client.get("/v1/live/people", params={"q": "*)"}).status_code == 422

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, type ReactNode } from 'react';
 import { 
   Radio, 
   Play, 
@@ -60,7 +60,33 @@ export interface StageSlideItem {
   diagram?: string;
 }
 
+export interface LiveStageChatItem { id?: string; sender: string; handle: string; text: string; isAi?: boolean }
+
+/** Binding to the canonical Live session (FastAPI control plane + LiveKit media). */
+export interface LiveStageBinding {
+  statusLabel: string;
+  isLive: boolean;
+  onToggleLive?: () => void;
+  viewerCount: number | null;
+  likesCount: number | null;
+  onLike?: () => void;
+  chatMessages: LiveStageChatItem[];
+  onSendChat?: (text: string) => Promise<void>;
+  chatDisabledReason?: string | null;
+  hostVideo?: ReactNode;
+  mediaLabel?: string;
+  canPublish?: boolean;
+  micMuted?: boolean;
+  cameraOn?: boolean;
+  onToggleMic?: () => void;
+  onToggleCamera?: () => void;
+  slideIndex?: number;
+  canControlSlides?: boolean;
+  onSlideChange?: (index: number) => void;
+}
+
 interface LiveExperienceStageProps {
+  live?: LiveStageBinding;
   onBackToFeed: () => void;
   userCredits: number | null;
   agentCredits: number | null;
@@ -103,6 +129,7 @@ export default function LiveExperienceStage({
   onOpenMarketplace,
   onDeductCredits,
   onCheckout,
+  live,
 }: LiveExperienceStageProps) {
   // Live state
   const [isLive, setIsLive] = useState(false);
@@ -175,13 +202,43 @@ export default function LiveExperienceStage({
   // Audio and AI speech state must come from the real Live transport; no local simulation.
   const isSpeaking = false;
 
-  const handleSendChat = (e: React.FormEvent) => {
+  // Canonical session binding (falls back to the fail-closed local state when no session is bound).
+  const bound = live ?? null;
+  const effIsLive = bound ? bound.isLive : isLive;
+  const effViewerCount = bound ? bound.viewerCount : viewerCount;
+  const effLikesCount = bound ? bound.likesCount : likesCount;
+  const effChatMessages: LiveStageChatItem[] = bound ? bound.chatMessages : chatMessages;
+  const effMicMuted = bound ? bound.micMuted ?? true : isHostMicMuted;
+  const effCameraOn = bound ? bound.cameraOn ?? false : isHostCameraOn;
+  const mediaControlsDisabled = !liveStateAvailable || (bound ? !bound.canPublish : false);
+  const slideControlsDisabled = !liveStateAvailable || stageSlides.length === 0 || (bound ? !bound.canControlSlides : false);
+  const effSlideIndex = bound && typeof bound.slideIndex === 'number'
+    ? Math.min(Math.max(bound.slideIndex, 0), Math.max(stageSlides.length - 1, 0))
+    : activeSlideIndex;
+  const goSlide = (next: number) => {
+    if (bound?.onSlideChange) bound.onSlideChange(next);
+    else setActiveSlideIndex(next);
+  };
+
+  const handleSendChat = async (e: React.FormEvent) => {
     e.preventDefault();
-    setStageToast('Live Chat belum terhubung ke layanan sesi.');
+    const text = chatInput.trim();
+    if (!text) return;
+    if (!bound?.onSendChat) {
+      setStageToast('Live Chat belum terhubung ke layanan sesi.');
+      return;
+    }
+    try {
+      await bound.onSendChat(text);
+      setChatInput('');
+    } catch (cause) {
+      setStageToast(cause instanceof Error ? cause.message : 'Pesan belum terkirim.');
+    }
   };
 
   const handleLike = () => {
-    setStageToast('Interaksi Live belum terhubung ke layanan sesi.');
+    if (bound?.onLike) bound.onLike();
+    else setStageToast('Interaksi Live belum terhubung ke layanan sesi.');
   };
 
   return (
@@ -189,11 +246,11 @@ export default function LiveExperienceStage({
       {/* Top Header Live Stage bar (Playful Neo-Brutalist Soft Pastel) */}
       <div className="flex min-w-0 flex-col gap-3 bg-rose-50 text-slate-950 p-3 sm:p-4 rounded-3xl shadow-[4px_4px_0px_#0f172a] border-2 border-slate-900 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex min-w-0 items-start gap-3">
-          <div className={`mt-1 w-3.5 h-3.5 shrink-0 rounded-full border border-slate-900 ${liveStateAvailable && isLive ? "bg-rose-500 animate-pulse" : liveStateAvailable ? "bg-emerald-400" : "bg-slate-300"}`} aria-hidden="true" />
+          <div className={`mt-1 w-3.5 h-3.5 shrink-0 rounded-full border border-slate-900 ${liveStateAvailable && effIsLive ? "bg-rose-500 animate-pulse" : liveStateAvailable ? "bg-emerald-400" : "bg-slate-300"}`} aria-hidden="true" />
           <div className="min-w-0 flex-1">
             <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <span className={`max-w-full text-[10px] px-2.5 py-0.5 rounded-full border-2 border-slate-900 font-black uppercase tracking-wider shadow-2xs ${liveStateAvailable && isLive ? "bg-rose-200 text-rose-950" : "bg-slate-200 text-slate-800"}`}>
-                {liveStateAvailable ? isLive ? "LIVE" : "STAGE READY" : "SESSION NOT CONNECTED"}
+              <span className={`max-w-full text-[10px] px-2.5 py-0.5 rounded-full border-2 border-slate-900 font-black uppercase tracking-wider shadow-2xs ${liveStateAvailable && effIsLive ? "bg-rose-200 text-rose-950" : "bg-slate-200 text-slate-800"}`}>
+                {bound ? bound.statusLabel : liveStateAvailable ? isLive ? "LIVE" : "STAGE READY" : "SESSION NOT CONNECTED"}
               </span>
               <h1 className="min-w-0 text-xs sm:text-sm font-black text-slate-950 break-words">Podcast & Live Experience Arena</h1>
             </div>
@@ -204,14 +261,14 @@ export default function LiveExperienceStage({
         <div className="flex w-full min-w-0 flex-wrap items-center gap-2 sm:w-auto sm:gap-3">
           <div className="max-w-full flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-amber-100 border-2 border-slate-900 text-xs font-mono font-black text-amber-950 shadow-[1.5px_1.5px_0px_#0f172a]">
             <Users className="w-3.5 h-3.5 shrink-0" />
-            <span>{viewerCount === null ? '—' : viewerCount.toLocaleString()} Penonton</span>
+            <span>{effViewerCount === null ? '—' : effViewerCount.toLocaleString()} {bound ? 'Online' : 'Penonton'}</span>
           </div>
           <button
-            onClick={() => setIsLive(!isLive)} disabled={!liveStateAvailable}
-            className={`max-w-full px-3 sm:px-4 py-1.5 rounded-2xl text-xs font-black transition flex items-center gap-1.5 border-2 border-slate-900 shadow-[2px_2px_0px_#0f172a] active:translate-x-0.5 active:translate-y-0.5 cursor-pointer ${isLive ? 'bg-rose-400 hover:bg-rose-500 text-slate-950' : 'bg-emerald-300 hover:bg-emerald-400 text-slate-950'}`}
+            onClick={() => (bound ? bound.onToggleLive?.() : setIsLive(!isLive))} disabled={!liveStateAvailable || (bound ? !bound.onToggleLive : false)}
+            className={`max-w-full px-3 sm:px-4 py-1.5 rounded-2xl text-xs font-black transition flex items-center gap-1.5 border-2 border-slate-900 shadow-[2px_2px_0px_#0f172a] active:translate-x-0.5 active:translate-y-0.5 cursor-pointer disabled:opacity-50 ${effIsLive ? 'bg-rose-400 hover:bg-rose-500 text-slate-950' : 'bg-emerald-300 hover:bg-emerald-400 text-slate-950'}`}
           >
-            {isLive ? <Pause className="w-3.5 h-3.5 stroke-[3px]" /> : <Play className="w-3.5 h-3.5 stroke-[3px]" />}
-            <span>{isLive ? 'Hentikan Siaran' : 'Mulai Siaran'}</span>
+            {effIsLive ? <Pause className="w-3.5 h-3.5 stroke-[3px]" /> : <Play className="w-3.5 h-3.5 stroke-[3px]" />}
+            <span>{effIsLive ? 'Hentikan Siaran' : 'Mulai Siaran'}</span>
           </button>
         </div>
       </div>
@@ -226,7 +283,9 @@ export default function LiveExperienceStage({
             <div className="relative h-64 rounded-3xl bg-slate-950 overflow-hidden border-2 border-slate-900 shadow-[3px_3px_0px_#0f172a] flex flex-col justify-between p-4 group">
               {/* Camera background simulation */}
               <div className="absolute inset-0 bg-gradient-to-tr from-slate-900 via-blue-950 to-slate-900 flex items-center justify-center">
-                {isHostCameraOn ? (
+                {bound?.hostVideo ? (
+                  <div className="absolute inset-0">{bound.hostVideo}</div>
+                ) : effCameraOn ? (
                   <div className="text-center">
                     <div className="w-24 h-24 mx-auto rounded-full ring-4 ring-sky-300 p-1 bg-gradient-to-tr from-blue-600 to-cyan-500 shadow-2xl">
                       <img
@@ -254,7 +313,7 @@ export default function LiveExperienceStage({
                   {hostName || 'Human Host belum tersedia'} · Human Owner
                 </span>
                 <span className="text-[10px] px-2.5 py-0.5 rounded-full bg-sky-200 border border-slate-900 text-sky-950 font-mono font-bold">
-                  {liveStateAvailable ? '1080p 60fps' : 'Stream belum tersedia'}
+                  {bound?.mediaLabel ?? (liveStateAvailable ? '1080p 60fps' : 'Stream belum tersedia')}
                 </span>
               </div>
 
@@ -262,22 +321,22 @@ export default function LiveExperienceStage({
               <div className="relative z-10 flex items-center justify-between pt-2">
                 <div className="flex items-center gap-1.5">
                   <button
-                    onClick={() => setIsHostMicMuted(!isHostMicMuted)} disabled={!liveStateAvailable}
-                    className={`p-2 rounded-xl transition ${
-                      isHostMicMuted ? 'bg-rose-600 text-white' : 'bg-slate-800/90 text-white hover:bg-slate-700'
+                    onClick={() => (bound?.onToggleMic ? bound.onToggleMic() : setIsHostMicMuted(!isHostMicMuted))} disabled={mediaControlsDisabled}
+                    className={`p-2 rounded-xl transition disabled:opacity-50 ${
+                      effMicMuted ? 'bg-rose-600 text-white' : 'bg-slate-800/90 text-white hover:bg-slate-700'
                     }`}
-                    title={isHostMicMuted ? 'Nyalakan Mic' : 'Matikan Mic'}
+                    title={effMicMuted ? 'Nyalakan Mic' : 'Matikan Mic'}
                   >
-                    {isHostMicMuted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                    {effMicMuted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
                   </button>
                   <button
-                    onClick={() => setIsHostCameraOn(!isHostCameraOn)} disabled={!liveStateAvailable}
-                    className={`p-2 rounded-xl transition ${
-                      !isHostCameraOn ? 'bg-rose-600 text-white' : 'bg-slate-800/90 text-white hover:bg-slate-700'
+                    onClick={() => (bound?.onToggleCamera ? bound.onToggleCamera() : setIsHostCameraOn(!isHostCameraOn))} disabled={mediaControlsDisabled}
+                    className={`p-2 rounded-xl transition disabled:opacity-50 ${
+                      !effCameraOn ? 'bg-rose-600 text-white' : 'bg-slate-800/90 text-white hover:bg-slate-700'
                     }`}
-                    title={isHostCameraOn ? 'Matikan Kamera' : 'Nyalakan Kamera'}
+                    title={effCameraOn ? 'Matikan Kamera' : 'Nyalakan Kamera'}
                   >
-                    {isHostCameraOn ? <Video className="w-4 h-4" /> : <VideoOff className="w-4 h-4" />}
+                    {effCameraOn ? <Video className="w-4 h-4" /> : <VideoOff className="w-4 h-4" />}
                   </button>
                 </div>
                 <div className="flex items-center gap-1">
@@ -390,16 +449,16 @@ export default function LiveExperienceStage({
                 </button>
 
                 <button
-                  onClick={() => setActiveSlideIndex((prev) => (prev > 0 ? prev - 1 : stageSlides.length - 1))} disabled={!liveStateAvailable || stageSlides.length === 0}
+                  onClick={() => goSlide(effSlideIndex > 0 ? effSlideIndex - 1 : stageSlides.length - 1)} disabled={slideControlsDisabled}
                   className="p-1.5 rounded-xl bg-white hover:bg-slate-100 text-slate-900 border-2 border-slate-900 shadow-[1.5px_1.5px_0px_#0f172a] active:translate-x-0.5 active:translate-y-0.5 transition cursor-pointer"
                 >
                   <ChevronLeft className="w-4 h-4 stroke-[2.5px]" />
                 </button>
                 <span className="text-xs font-mono font-black text-slate-900 px-1.5">
-                  {activeSlideIndex + 1} / {stageSlides.length}
+                  {stageSlides.length ? effSlideIndex + 1 : 0} / {stageSlides.length}
                 </span>
                 <button
-                  onClick={() => setActiveSlideIndex((prev) => (prev < stageSlides.length - 1 ? prev + 1 : 0))} disabled={!liveStateAvailable || stageSlides.length === 0}
+                  onClick={() => goSlide(effSlideIndex < stageSlides.length - 1 ? effSlideIndex + 1 : 0)} disabled={slideControlsDisabled}
                   className="p-1.5 rounded-xl bg-white hover:bg-slate-100 text-slate-900 border-2 border-slate-900 shadow-[1.5px_1.5px_0px_#0f172a] active:translate-x-0.5 active:translate-y-0.5 transition cursor-pointer"
                 >
                   <ChevronRight className="w-4 h-4 stroke-[2.5px]" />
@@ -408,25 +467,25 @@ export default function LiveExperienceStage({
             </div>
 
             {/* Slide Body */}
-            {stageSlides[activeSlideIndex] ? (
+            {stageSlides[effSlideIndex] ? (
               <div className="p-4 rounded-2xl bg-white border-2 border-slate-900 shadow-[2px_2px_0px_#0f172a] text-xs space-y-2.5">
                 <span className="text-[10px] text-sky-700 font-mono font-black uppercase tracking-wider block">
-                  {stageSlides[activeSlideIndex].subtitle}
+                  {stageSlides[effSlideIndex].subtitle}
                 </span>
                 <h3 className="text-base font-black text-slate-950">
-                  {stageSlides[activeSlideIndex].title}
+                  {stageSlides[effSlideIndex].title}
                 </h3>
                 <ul className="space-y-1.5 text-slate-800 font-semibold pt-1">
-                  {stageSlides[activeSlideIndex].bullets.map((b, i) => (
+                  {stageSlides[effSlideIndex].bullets.map((b, i) => (
                     <li key={i} className="flex items-start gap-2">
                       <span className="text-sky-600 font-black">•</span>
                       <span>{b}</span>
                     </li>
                   ))}
                 </ul>
-                {stageSlides[activeSlideIndex].diagram && (
+                {stageSlides[effSlideIndex].diagram && (
                   <div className="p-3 rounded-xl bg-sky-100 border-2 border-slate-900 text-slate-950 font-mono font-bold text-[11px] mt-2">
-                    {stageSlides[activeSlideIndex].diagram}
+                    {stageSlides[effSlideIndex].diagram}
                   </div>
                 )}
               </div>
@@ -523,7 +582,7 @@ export default function LiveExperienceStage({
             <div className="flex items-center gap-2">
               <span className="font-black text-xs text-slate-950">Live Chat Pemirsa</span>
               <span className="text-[9.5px] px-2 py-0.5 rounded-full bg-emerald-200 border border-slate-900 text-emerald-950 font-black">
-{liveStateAvailable ? '● Aktif' : 'Belum tersedia'}
+{bound?.chatDisabledReason ? bound.chatDisabledReason : liveStateAvailable ? '● Aktif' : 'Belum tersedia'}
               </span>
             </div>
             <button
@@ -531,15 +590,15 @@ export default function LiveExperienceStage({
               className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-200 text-rose-950 border-2 border-slate-900 text-xs font-black shadow-[1.5px_1.5px_0px_#0f172a] active:translate-x-0.5 active:translate-y-0.5 transition cursor-pointer"
             >
               <Heart className="w-3.5 h-3.5 fill-rose-600 text-rose-600" />
-              <span>{likesCount === null ? '—' : likesCount}</span>
+              <span>{effLikesCount === null ? '—' : effLikesCount}</span>
             </button>
           </div>
 
           {/* Messages Stream */}
           <div className="flex-1 p-3 overflow-y-auto space-y-2.5 bg-slate-50/50 text-xs">
-            {chatMessages.map((msg, idx) => (
+            {effChatMessages.map((msg, idx) => (
               <div
-                key={idx}
+                key={msg.id ?? idx}
                 className={`p-3 rounded-2xl border-2 border-slate-900 shadow-[2px_2px_0px_#0f172a] ${
                   msg.isAi
                     ? 'bg-purple-100 text-purple-950'
@@ -573,7 +632,7 @@ export default function LiveExperienceStage({
             />
             <button
               type="submit"
-              disabled={!liveStateAvailable || !chatInput.trim()}
+              disabled={!liveStateAvailable || !chatInput.trim() || Boolean(bound?.chatDisabledReason)}
               className="p-2.5 rounded-2xl bg-sky-400 hover:bg-sky-500 disabled:bg-slate-200 text-slate-950 font-black border-2 border-slate-900 shadow-[2px_2px_0px_#0f172a] active:translate-x-0.5 active:translate-y-0.5 transition cursor-pointer"
             >
               <Send className="w-4 h-4 stroke-[2.5px]" />

@@ -430,6 +430,20 @@ async def discover_live_sessions(limit: int = Query(default=20, ge=1, le=50),
                        "host": hosts.get(str(row.get("host_user_id")))} for row in rows]}
 
 
+@router.get("/people")
+async def search_live_invitees(q: str = Query(min_length=2, max_length=60),
+                               user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    """Find people to invite by username/display name (public, active profiles only)."""
+    term = "".join(ch for ch in q.strip() if ch.isalnum() or ch in " ._-")[:60].strip()
+    if len(term) < 2:
+        raise HTTPException(422, detail={"code": "LIVE_PEOPLE_QUERY_INVALID", "message": "Masukkan minimal 2 karakter."})
+    rows = await _db("GET", "profiles", params={
+        "select": "id,username,display_name,avatar_url", "account_status": "eq.active", "visibility": "eq.public",
+        "or": f"(username.ilike.*{term}*,display_name.ilike.*{term}*)", "id": f"neq.{user['id']}", "limit": "10",
+    }) or []
+    return {"items": rows}
+
+
 @router.get("/invitations")
 async def list_live_invitations(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
     rows = await _db("GET", "live_participants", params={
