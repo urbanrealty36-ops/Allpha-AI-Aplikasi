@@ -2368,7 +2368,7 @@ function Profile({ session, initialTab = "profile", initialStoryId, initialConte
         </View>}
         <Text style={s.muted}>Reward finansial tidak diterbitkan otomatis. Progres diproses oleh API dengan kunci idempotensi.</Text>
       </> : tab === "stories" ? <>
-        {selectedStoryId && <View style={s.socialRow}>
+        {(initialStoryId || selectedStoryId) && <View style={s.socialRow}>
           <Text style={s.kicker}>STORY TERPILIH</Text>
           {storyBusy ? <Text style={s.muted}>Memuat Story…</Text> : activeStories.find(story => story.id === selectedStoryId) ? <>
             <Text style={s.body}>{activeStories.find(story => story.id === selectedStoryId)?.creator?.display_name || activeStories.find(story => story.id === selectedStoryId)?.creator?.username || "Story"}</Text>
