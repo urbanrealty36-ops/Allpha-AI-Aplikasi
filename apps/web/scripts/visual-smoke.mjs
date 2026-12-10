@@ -2,7 +2,10 @@ import { chromium } from "playwright";
 import { mkdir } from "node:fs/promises";
 
 const baseUrl = process.env.ALLPHA_VISUAL_BASE_URL || "http://127.0.0.1:3000";
-const routes = ["/", "/welcome", "/login", "/register", "/start", "/account", "/feed", "/create", "/stories", "/reels", "/search", "/messages", "/spatial/navigation", "/spatial/themes", "/spatial/sample-scene", "/theme/sample-theme", "/ai-cinema", "/marketplace", "/live", "/ask-ai", "/profile", "/skill-challenges", "/content-studio", "/agents", "/agents/sample-agent/studio", "/agents/passport/sample-handle", "/communities", "/notifications", "/workflows"];
+const routes = ["/", "/welcome", "/login", "/register", "/start", "/account", "/feed", "/create", "/stories", "/reels", "/search", "/messages", "/ai-cinema", "/marketplace", "/live", "/ask-ai", "/profile", "/skill-challenges", "/content-studio", "/agents", "/agents/sample-agent/studio", "/agents/passport/sample-handle", "/communities", "/notifications", "/workflows"];
+// Spatial/Theme routes are intentionally locked (app/spatial/layout.tsx, app/theme/layout.tsx)
+// and must return 404 for every visitor until the domain is opened.
+const lockedRoutes = ["/spatial/navigation", "/spatial/themes", "/spatial/sample-scene", "/theme/sample-theme"];
 const viewports = [
   { width: 360, height: 800, label: "mobile-360" },
   { width: 390, height: 844, label: "mobile-390" },
@@ -16,7 +19,7 @@ const failures = [];
 try {
   for (const viewport of viewports) {
     const page = await browser.newPage({ viewport: { width: viewport.width, height: viewport.height }, deviceScaleFactor: 1 });
-    for (const route of routes) {
+    for (const route of [...routes, ...lockedRoutes]) {
       const response = await page.goto(baseUrl + route, { waitUntil: "domcontentloaded", timeout: 45000 });
       await page.waitForTimeout(900);
       const result = await page.evaluate(() => ({
@@ -29,7 +32,9 @@ try {
       }));
       const record = { viewport: viewport.label, route, status: response?.status() ?? null, ...result };
       console.log(JSON.stringify(record));
-      if (!response || response.status() >= 400) failures.push({ ...record, reason: "HTTP 4xx/5xx or navigation failure" });
+      if (lockedRoutes.includes(route)) {
+        if (response?.status() !== 404) failures.push({ ...record, reason: "Locked spatial route must return 404" });
+      } else if (!response || response.status() >= 400) failures.push({ ...record, reason: "HTTP 4xx/5xx or navigation failure" });
       if (route === "/welcome" && /Slide Sapa & Panduan|Login \/ Register|Buka Feed Aplikasi/.test(result.headerText)) {
         failures.push({ ...record, reason: "Splash header still contains removed action buttons" });
       }
