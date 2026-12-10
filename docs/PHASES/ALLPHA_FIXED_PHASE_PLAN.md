@@ -2114,3 +2114,11 @@ The canonical backend TUS contract already exists in `content_api.py`: authentic
 ## 40.133 — Shared worker consolidation regression coverage
 
 - Added focused tests for explicit Social Graph outbox/account lifecycle consumer gates, both consumers running in the shared host, clean stop-event propagation, and outbox-only operation.
+
+
+## 40.134 — ENG-P13 AI Cinema Create & Watch only; CI and recovery workflow repair — 2026-12-10
+
+- Product rule: AI Cinema video generation is permanently out of scope. Review confirmed no Cinema route, worker or client calls a video-generation provider; the only AI assist is the text `screenplay_draft` via the canonical text Generation Job/Model Router. Added `CINEMA_VIDEO_GENERATION_ENABLED = False`, `video_generation: "disabled"` in `/v1/cinema/creator/production-readiness`, and guard test `apps/api/tests/test_cinema_no_video_generation.py` (Create/Watch routes present, no video-generation routes, AI assist limited to screenplay text). Native creator copy now states Cinema does not generate video. Web: NOT AFFECTED beyond hiding an empty "AI Tech Stack" label. Super Admin: NOT AFFECTED (no generation surface).
+- Allpha Smoke repair: ENG-P13 disposable-PostgreSQL fixture now defines `public.agent_ownerships`, required by the Cloudinary media registry `agent` domain authorization. Local PG16 run: PASS; CI PostgreSQL 17 result to be confirmed on the commit run.
+- Recovery workflows: `ENG-P02 Create Pre-Migration Database Backup` had no `actions/checkout` step, so the Storage implementation check always failed; checkout added. Corrected canonical project ref typo `dvdziauyvuhcnqhrrrww` → `dvdziauyvuhcnqhrrvww` in backup Storage URL, restore `--project-ref`, preflight record and recovery unit test.
+- Status: ENG-P13 remains `in_progress`.

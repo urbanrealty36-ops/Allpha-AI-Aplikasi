@@ -3,6 +3,10 @@
 Uses canonical Supabase Postgres and the existing private content-media records.
 No generation provider, billing policy, playback entitlement or moderation decision
 is fabricated here; publication remains gated until those canonical owners act.
+
+AI Cinema is Create & Watch only. AI video generation is permanently disabled:
+creators build titles from uploaded media, and the only AI assistance is the
+text screenplay draft routed through the canonical text Generation Job.
 """
 from __future__ import annotations
 
@@ -25,6 +29,8 @@ from allpha_api.content_api import _media_preview_projection
 from allpha_api.operator_security import require_operator_scope, write_operator_audit
 
 router = APIRouter(prefix="/v1/cinema", tags=["cinema"])
+# Product rule: AI Cinema never generates video. Guarded by tests/test_cinema_no_video_generation.py.
+CINEMA_VIDEO_GENERATION_ENABLED = False
 TITLE_FIELDS = "id,owner_id,title,original_title,synopsis,genre,language_code,maturity_rating,ai_disclosure,credits,status,moderation_status,rights_status,cover_media_id,trailer_media_id,version,created_at,updated_at,published_at"
 EPISODE_FIELDS = "id,title_id,owner_id,episode_number,title,synopsis,media_id,duration_seconds,is_free_preview,status,created_at,updated_at"
 GENRES = {"c_drama","k_drama","scifi","romance","thriller","animation_3d","documentary","other"}
@@ -533,6 +539,8 @@ async def cinema_production_readiness(
         "can_create_generation_job": ready,
         "checks": checks,
         "billing": "verified_during_generation_quote",
+        "ai_assist_scope": "screenplay_text_only",
+        "video_generation": "disabled",
         "message": (
             "Layanan AI Cinema siap menerima generation job."
             if ready else

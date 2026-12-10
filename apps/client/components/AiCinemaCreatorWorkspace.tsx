@@ -749,7 +749,7 @@ export function AiCinemaCreatorWorkspace({ getAccessToken }: Props) {
           <Action title="Lepas" secondary disabled={saving} onPress={()=>void removeCinemaAsset(asset.id)}/>
         </View>)}
         {!productionAssets.length&&<Text style={{color:"#94A3B8",fontSize:11}}>Belum ada asset film yang ditautkan.</Text>}
-        <Text style={{color:"#94A3B8",fontSize:11}}>AI image/video generation, rendering, dan export belum dipanggil di sini; hanya provider yang disetujui dan job lifecycle kanonis yang boleh diaktifkan.</Text>
+        <Text style={{color:"#94A3B8",fontSize:11}}>AI Cinema tidak membuat video dengan AI. Susun film dari media yang Anda unggah; bantuan AI hanya untuk draft naskah (teks).</Text>
       </View>
       <View style={{gap:14,padding:14,borderRadius:16,backgroundColor:"#1E293B"}}>
         <Text style={{color:"#F8FAFC",fontWeight:"900",fontSize:16}}>Kolaborator & Creator Credits</Text>

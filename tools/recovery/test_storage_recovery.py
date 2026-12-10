@@ -33,7 +33,7 @@ class StorageRecoveryTests(unittest.TestCase):
             "updated_at": "2026-11-26T00:00:00Z",
         }
         manifest = {
-            "project_ref": "dvdziauyvuhcnqhrrrww",
+            "project_ref": "dvdziauyvuhcnqhrrvww",
             "captured_at_utc": "2026-11-26T00:00:00Z",
             "bucket_count": 1,
             "object_count": 1,

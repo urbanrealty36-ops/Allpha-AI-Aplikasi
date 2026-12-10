@@ -1723,7 +1723,7 @@ export default function AiCinemaView({
                   {activeTheaterMovie.synopsis}
                 </p>
                 <div className="pt-2 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
-                  <span>AI Tech Stack: {activeTheaterMovie.aiTechStack}</span>
+                  {activeTheaterMovie.aiTechStack ? <span>AI Tech Stack: {activeTheaterMovie.aiTechStack}</span> : <span />}
                   <span className="text-amber-300 font-mono">
                     Royalti Kreator: {activeTheaterMovie.creatorMonthlyEarningsCredits == null ? 'Belum tersedia' : `+${activeTheaterMovie.creatorMonthlyEarningsCredits.toLocaleString('id-ID')} Cr/bln` }
                   </span>

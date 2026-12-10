@@ -39,6 +39,8 @@ jobs:
       SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
       SUPABASE_PROJECT_ID: dvdziauyvuhcnqhrrvww
     steps:
+      - uses: actions/checkout@v4
+
       - name: Require versioned Storage backup implementation
         shell: bash
         run: |
@@ -272,7 +274,7 @@ jobs:
       - name: Back up and checksum every Supabase Storage object
         shell: bash
         env:
-          SUPABASE_URL: https://dvdziauyvuhcnqhrrrww.supabase.co
+          SUPABASE_URL: https://dvdziauyvuhcnqhrrvww.supabase.co
         run: |
           set -euo pipefail
           python tools/recovery/backup_supabase_storage.py \

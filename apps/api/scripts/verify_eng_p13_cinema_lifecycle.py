@@ -104,6 +104,13 @@ create table public.content_retention_holds(
  id uuid primary key default gen_random_uuid(), content_id uuid not null, released_at timestamptz
 );
 create table public.ai_agents(id uuid primary key, created_by uuid not null);
+create table public.agent_ownerships(
+  agent_id uuid not null references public.ai_agents(id) on delete cascade,
+  owner_user_id uuid not null,
+  ownership_role text not null default 'owner' check (ownership_role in ('owner','operator','viewer')),
+  status text not null default 'active' check (status in ('active','revoked')),
+  primary key (agent_id, owner_user_id)
+);
 create table public.agent_runtime_tasks(id uuid primary key, owner_user_id uuid not null);
 create table public.conversations(id uuid primary key);
 create table public.conversation_participants(conversation_id uuid not null, user_id uuid);

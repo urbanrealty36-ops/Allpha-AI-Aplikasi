@@ -133,7 +133,7 @@ jobs:
           restore_completed = restore.get("restore_completed") is True
           storage_restore_tested = restore.get("storage_restore_tested") is True
           record = {
-              "project_ref": "dvdziauyvuhcnqhrrrww",
+              "project_ref": "dvdziauyvuhcnqhrrvww",
               "captured_at_utc": datetime.now(timezone.utc).isoformat(),
               "source": "Supabase Management API (read-only GET) plus GitHub Actions disposable restore evidence",
               "http_status": {
