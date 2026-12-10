@@ -108,6 +108,8 @@ def test_active_story_feed_enforces_expiry_and_audience(monkeypatch):
             return []
         if table == "content_items" and method == "PATCH":
             return [{"id": STORY_ID}]
+        if table in {"story_views", "story_reactions"} and method == "GET":
+            return []
         raise AssertionError((method, table))
 
     async def fake_edges(user_id):

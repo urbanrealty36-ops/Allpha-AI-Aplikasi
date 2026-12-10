@@ -672,6 +672,118 @@ async def get_feed(request: Request, mode: Literal["for_you", "recent", "followi
             "snapshot_id": snapshot_id, "snapshot_expires_at": snapshot_expires.isoformat(), "as_of": as_of.isoformat()}
 
 
+async def hydrate_feed_rows(page: list[dict[str, Any]], viewer_id: str | None) -> list[dict[str, Any]]:
+    """Attach canonical engagement, media, creator and Agent attribution to already-authorized rows.
+
+    Callers MUST apply visibility/block/lifecycle filtering before calling; this helper only
+    projects data. Rows may come from several owners (profile, saved collection, etc.).
+    """
+    if not page:
+        return []
+    ids = [str(row["id"]) for row in page]
+    in_ids = f"in.({','.join(ids)})"
+    owner_ids = {str(row.get("owner_id")) for row in page if row.get("owner_id")}
+    reactions = await _server_db("GET", "content_reactions", params={
+        "select": "content_id,actor_user_id,reaction", "content_id": in_ids, "limit": "5000",
+    })
+    comments = await _server_db("GET", "content_comments", params={
+        "select": "content_id", "content_id": in_ids, "status": "eq.visible", "limit": "5000",
+    })
+    saves = await _server_db("GET", "content_saves", params={
+        "select": "content_id,actor_user_id", "content_id": in_ids, "limit": "5000",
+    })
+    shares_by_id, reposts_by_id, agent_shares_by_content = await _agent_share_metadata(ids)
+    likes_by_id: dict[str, int] = {}
+    comments_by_id: dict[str, int] = {}
+    saves_by_id: dict[str, int] = {}
+    viewer_reactions: dict[str, str] = {}
+    viewer_saves: set[str] = set()
+    for row in reactions or []:
+        content_id = str(row["content_id"])
+        likes_by_id[content_id] = likes_by_id.get(content_id, 0) + 1
+        if viewer_id and str(row.get("actor_user_id")) == viewer_id:
+            viewer_reactions[content_id] = str(row.get("reaction") or "like")
+    for row in comments or []:
+        content_id = str(row["content_id"])
+        comments_by_id[content_id] = comments_by_id.get(content_id, 0) + 1
+    for row in saves or []:
+        content_id = str(row["content_id"])
+        saves_by_id[content_id] = saves_by_id.get(content_id, 0) + 1
+        if viewer_id and str(row.get("actor_user_id")) == viewer_id:
+            viewer_saves.add(content_id)
+    media_by_id: dict[str, list[dict[str, Any]]] = {}
+    media = await _server_db("GET", "content_media", params={
+        "select": MEDIA_FIELDS, "content_id": in_ids,
+        "status": "eq.ready", "scan_status": "eq.clean", "order": "created_at.asc", "limit": str(min(500, len(ids) * 5)),
+    })
+    row_owner = {str(row["id"]): str(row.get("owner_id")) for row in page}
+    for row in media or []:
+        # Media must belong to the content owner; never surface another account's object.
+        if not _public_media_ready(row) or str(row.get("owner_id")) != row_owner.get(str(row.get("content_id"))):
+            continue
+        projected = await _media_preview_projection(row)
+        item = {key: value for key, value in projected.items() if key != "storage_path"}
+        media_by_id.setdefault(str(row["content_id"]), []).append(item)
+    profile_rows = await _profiles_for(owner_ids)
+    attributed_ids = sorted({str(row.get("ai_agent_id")) for row in page if row.get("ai_agent_id")})
+    agent_by_id: dict[str, dict[str, Any]] = {}
+    if attributed_ids:
+        agents, ownerships = await asyncio.gather(
+            _server_db("GET", "ai_agents", params={
+                "select": "id,handle,display_name,avatar_url,description,disclosure,status,visibility",
+                "id": f"in.({','.join(attributed_ids)})", "status": "eq.active",
+                "visibility": "eq.public", "limit": str(min(1000, len(attributed_ids))),
+            }),
+            _server_db("GET", "agent_ownerships", params={
+                "select": "agent_id,owner_user_id,ownership_role,status",
+                "agent_id": f"in.({','.join(attributed_ids)})", "owner_user_id": f"in.({','.join(sorted(owner_ids))})",
+                "ownership_role": "eq.owner", "status": "eq.active", "limit": "1000",
+            }),
+        )
+        active_pairs = {(str(item.get("agent_id")), str(item.get("owner_user_id"))) for item in (ownerships or [])}
+        agent_by_id = {str(item["id"]): item for item in (agents or [])}
+    items = []
+    for row in page:
+        content_id = str(row["id"])
+        owner = str(row.get("owner_id"))
+        agent = agent_by_id.get(str(row.get("ai_agent_id") or ""))
+        if agent and (str(agent["id"]), owner) not in active_pairs:
+            agent = None
+        creator = profile_rows.get(owner, {})
+        provenance = row.get("provenance") if isinstance(row.get("provenance"), dict) else {}
+        agent_view = ({key: agent.get(key) for key in ("id", "handle", "display_name", "avatar_url", "description", "disclosure")} if agent else None)
+        item = {key: value for key, value in row.items() if key != "provenance"}
+        item.update({
+            "media": media_by_id.get(content_id, []),
+            "agent_shares": agent_shares_by_content.get(content_id, []),
+            "creator": {
+                "id": owner,
+                "username": creator.get("username"),
+                "display_name": creator.get("display_name") or creator.get("username") or "Kreator",
+                "avatar_url": creator.get("avatar_url"),
+            },
+            "agent": agent_view,
+            "author_type": "agent" if agent else "human",
+            "authorship": {
+                "type": "human_agent" if agent and provenance.get("coauthored") is True else ("agent_attributed" if agent else "human"),
+                "human_owner_id": owner if agent and provenance.get("coauthored") is True else None,
+                "agent": agent_view,
+                "disclosure": (provenance.get("disclosure") if provenance.get("coauthored") is True else (agent.get("disclosure") if agent else None)),
+            },
+            "engagement": {
+                "likes": likes_by_id.get(content_id, 0),
+                "comments": comments_by_id.get(content_id, 0),
+                "saves": saves_by_id.get(content_id, 0),
+                "shares": shares_by_id.get(content_id, 0),
+                "reposts": reposts_by_id.get(content_id, 0),
+            },
+            "viewer_reaction": viewer_reactions.get(content_id),
+            "saved": content_id in viewer_saves,
+        })
+        items.append(item)
+    return items
+
+
 @router.get("/v1/me/profile-feed", tags=["social-feed"])
 async def get_my_profile_feed(
     limit: int = Query(default=50, ge=1, le=100),
@@ -687,100 +799,7 @@ async def get_my_profile_feed(
     page = rows or []
     if not page:
         return {"items": [], "count": 0, "source": "authenticated_owner_content"}
-    ids = [str(row["id"]) for row in page]
-    in_ids = f"in.({','.join(ids)})"
-    reactions = await _server_db("GET", "content_reactions", params={
-        "select": "content_id,actor_user_id,reaction", "content_id": in_ids, "limit": "5000",
-    })
-    comments = await _server_db("GET", "content_comments", params={
-        "select": "content_id", "content_id": in_ids, "status": "eq.visible", "limit": "5000",
-    })
-    saves = await _server_db("GET", "content_saves", params={
-        "select": "content_id,actor_user_id", "content_id": in_ids, "limit": "5000",
-    })
-    shares_by_id, reposts_by_id, agent_shares_by_content = await _agent_share_metadata(ids)
-    likes_by_id: dict[str, int] = {}
-    comments_by_id: dict[str, int] = {}
-    viewer_reactions: dict[str, str] = {}
-    viewer_saves: set[str] = set()
-    for row in reactions or []:
-        content_id = str(row["content_id"])
-        likes_by_id[content_id] = likes_by_id.get(content_id, 0) + 1
-        if str(row.get("actor_user_id")) == owner:
-            viewer_reactions[content_id] = str(row.get("reaction") or "like")
-    for row in comments or []:
-        content_id = str(row["content_id"])
-        comments_by_id[content_id] = comments_by_id.get(content_id, 0) + 1
-    for row in saves or []:
-        content_id = str(row["content_id"])
-        if str(row.get("actor_user_id")) == owner:
-            viewer_saves.add(content_id)
-    media_by_id: dict[str, list[dict[str, Any]]] = {}
-    media = await _server_db("GET", "content_media", params={
-        "select": MEDIA_FIELDS, "content_id": in_ids, "owner_id": f"eq.{owner}",
-        "status": "eq.ready", "scan_status": "eq.clean", "order": "created_at.asc", "limit": str(min(500, limit * 5)),
-    })
-    for row in media or []:
-        if not _public_media_ready(row):
-            continue
-        projected = await _media_preview_projection(row)
-        item = {key: value for key, value in projected.items() if key != "storage_path"}
-        media_by_id.setdefault(str(row["content_id"]), []).append(item)
-    profile_rows = await _profiles_for({owner})
-    creator = profile_rows.get(owner, {})
-    attributed_ids = sorted({str(row.get("ai_agent_id")) for row in page if row.get("ai_agent_id")})
-    profile_agent_by_id: dict[str, dict[str, Any]] = {}
-    if attributed_ids:
-        profile_agents, profile_ownerships = await asyncio.gather(
-            _server_db("GET", "ai_agents", params={
-                "select": "id,handle,display_name,avatar_url,description,disclosure,status,visibility",
-                "id": f"in.({','.join(attributed_ids)})", "status": "eq.active",
-                "visibility": "eq.public", "limit": str(min(1000, len(attributed_ids))),
-            }),
-            _server_db("GET", "agent_ownerships", params={
-                "select": "agent_id,owner_user_id,ownership_role,status",
-                "agent_id": f"in.({','.join(attributed_ids)})", "owner_user_id": f"eq.{owner}",
-                "ownership_role": "eq.owner", "status": "eq.active", "limit": "1000",
-            }),
-        )
-        active_profile_agents = {str(item.get("agent_id")) for item in (profile_ownerships or [])}
-        profile_agent_by_id = {
-            str(item["id"]): item for item in (profile_agents or [])
-            if str(item.get("id")) in active_profile_agents
-        }
-    items = []
-    for row in page:
-        content_id = str(row["id"])
-        agent = profile_agent_by_id.get(str(row.get("ai_agent_id") or ""))
-        provenance = row.get("provenance") if isinstance(row.get("provenance"), dict) else {}
-        item = {key: value for key, value in row.items() if key != "provenance"}
-        item.update({
-            "media": media_by_id.get(content_id, []),
-            "agent_shares": agent_shares_by_content.get(content_id, []),
-            "creator": {
-                "username": creator.get("username"),
-                "display_name": creator.get("display_name") or creator.get("username") or "Kreator",
-                "avatar_url": creator.get("avatar_url"),
-            },
-            "agent": ({key: agent.get(key) for key in ("id", "handle", "display_name", "avatar_url", "description", "disclosure")} if agent else None),
-            "author_type": "agent" if agent else "human",
-            "authorship": {
-                "type": "human_agent" if agent and provenance.get("coauthored") is True else ("agent_attributed" if agent else "human"),
-                "human_owner_id": owner if agent and provenance.get("coauthored") is True else None,
-                "agent": ({key: agent.get(key) for key in ("id", "handle", "display_name", "avatar_url", "description", "disclosure")} if agent else None),
-                "disclosure": (provenance.get("disclosure") if provenance.get("coauthored") is True else (agent.get("disclosure") if agent else None)),
-            },
-            "engagement": {
-                "likes": likes_by_id.get(content_id, 0),
-                "comments": comments_by_id.get(content_id, 0),
-                "saves": sum(1 for saved in saves or [] if str(saved.get("content_id")) == content_id),
-                "shares": shares_by_id.get(content_id, 0),
-                "reposts": reposts_by_id.get(content_id, 0),
-            },
-            "viewer_reaction": viewer_reactions.get(content_id),
-            "saved": content_id in viewer_saves,
-        })
-        items.append(item)
+    items = await hydrate_feed_rows(page, owner)
     return {"items": items, "count": len(items), "source": "authenticated_owner_content"}
 
 
@@ -1137,6 +1156,47 @@ async def remove_reaction(content_id: uuid.UUID, user: dict[str, Any] = Depends(
     await _visible_content(content_id, str(user["id"]))
     rows = await _server_db("DELETE", "content_reactions", params={"content_id": f"eq.{content_id}", "actor_user_id": f"eq.{user['id']}", "select": "id"}, prefer="return=representation")
     return {"removed": bool(rows)}
+
+@router.get("/v1/feed/saved", tags=["social-feed"])
+async def list_saved_content(
+    limit: int = Query(default=30, ge=1, le=100),
+    user: dict[str, Any] = Depends(current_user),
+) -> dict[str, Any]:
+    """The caller's private bookmark collection, re-filtered for current visibility and blocks."""
+    viewer = str(user["id"])
+    saves = await _server_db("GET", "content_saves", params={
+        "select": "content_id,created_at", "actor_user_id": f"eq.{viewer}",
+        "order": "created_at.desc", "limit": str(min(500, limit * 3)),
+    }) or []
+    if not saves:
+        return {"items": [], "count": 0, "source": "viewer_saved_collection"}
+    saved_at = {str(row["content_id"]): row.get("created_at") for row in saves}
+    rows = await _server_db("GET", "content_items", params={
+        "select": FIELDS, "id": f"in.({','.join(saved_at)})", "content_type": "not.eq.story",
+        "status": "eq.published", "moderation_status": "eq.approved",
+        "visibility": "in.(public,followers)", "limit": str(len(saved_at)),
+    }) or []
+    followed, hidden = await _edges(viewer)
+    profiles = await _profiles_for({str(row.get("owner_id")) for row in rows})
+    visible = []
+    for row in rows:
+        owner = str(row.get("owner_id"))
+        key = _creator_node_key(row)
+        profile = profiles.get(owner)
+        if owner != viewer:
+            if key in hidden or "human:" + owner in hidden or not profile or profile.get("account_status", "active") != "active":
+                continue
+            if row.get("visibility") == "followers" and key not in followed:
+                continue
+            if not row.get("ai_agent_id") and profile.get("visibility") != "public" and key not in followed:
+                continue
+        visible.append(row)
+    visible.sort(key=lambda row: str(saved_at.get(str(row["id"])) or ""), reverse=True)
+    items = await hydrate_feed_rows(visible[:limit], viewer)
+    for item in items:
+        item["saved_at"] = saved_at.get(str(item["id"]))
+    return {"items": items, "count": len(items), "source": "viewer_saved_collection"}
+
 
 @router.put("/v1/feed/{content_id}/save")
 async def save_content(content_id: uuid.UUID, user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:

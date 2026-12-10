@@ -14,7 +14,7 @@ type Profile = {
 type Settings = {
   user_id: string; theme: "light" | "dark" | "system";
   notification_preferences: { product_updates: boolean; security_alerts: boolean; social_activity: boolean };
-  privacy_settings: { discoverable_by_username: boolean; allow_interest_matching: boolean }; updated_at: string;
+  privacy_settings: { discoverable_by_username: boolean; allow_interest_matching: boolean; show_presence: boolean }; updated_at: string;
 };
 type IdentityResponse = { user: { id: string; email?: string; email_confirmed_at?: string }; profile: Profile };
 type SettingsResponse = { settings: Settings | null };
@@ -101,6 +101,7 @@ export default function HomePage() {
         privacy_settings: {
           discoverable_by_username: prefs.settings.privacy_settings?.discoverable_by_username === true,
           allow_interest_matching: prefs.settings.privacy_settings?.allow_interest_matching === true,
+          show_presence: prefs.settings.privacy_settings?.show_presence === true,
         },
       } : null);
     } catch (cause) {
@@ -607,6 +608,7 @@ export default function HomePage() {
         <section className="panel settings-panel"><div className="panel-heading"><span className="section-kicker">PRIVASI</span><h2>Kontrol penemuan profil</h2><p>Visibilitas profil publik dikendalikan pada data profil Anda.</p></div>
           <PreferenceToggle title="Dapat ditemukan melalui username" description="Izinkan profil publik Anda muncul dalam pencarian akun." checked={settings.privacy_settings.discoverable_by_username} onChange={(checked) => setSettings({ ...settings, privacy_settings: { ...settings.privacy_settings, discoverable_by_username: checked, allow_interest_matching: checked ? settings.privacy_settings.allow_interest_matching : false } })} />
           <PreferenceToggle title="Gunakan minat untuk rekomendasi" description="Opt-in agar minat yang Anda pilih dapat dicocokkan secara privat untuk rekomendasi akun. Minat tidak ditampilkan ke pengguna lain." checked={settings.privacy_settings.allow_interest_matching} disabled={!settings.privacy_settings.discoverable_by_username || profile.visibility !== "public"} onChange={(checked) => setSettings({ ...settings, privacy_settings: { ...settings.privacy_settings, allow_interest_matching: checked } })} />
+          <PreferenceToggle title="Tampilkan status online" description="Opt-in: akun yang Anda setujui sebagai pengikut dapat melihat status online dan waktu terakhir aktif Anda. Akun yang diblokir tidak pernah melihatnya." checked={settings.privacy_settings.show_presence} onChange={(checked) => setSettings({ ...settings, privacy_settings: { ...settings.privacy_settings, show_presence: checked } })} />
           <div className="detail-line"><span>Visibilitas profil</span><strong>{profile.visibility === "public" ? "Publik" : "Privat"}</strong></div><button className="button-primary" disabled={saving}>{saving ? "Menyimpan…" : "Simpan pengaturan"}</button>
         </section><div className="settings-footer"><span className="muted">Preferensi disimpan melalui API terautentikasi.</span><button type="button" className="button-quiet" onClick={() => setTab("profile")}>Kembali ke profil</button></div>
       </form>}

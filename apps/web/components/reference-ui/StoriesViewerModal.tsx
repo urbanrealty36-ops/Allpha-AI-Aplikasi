@@ -26,7 +26,16 @@ export interface StoryItem {
   timestamp: string;
   ownerId: string;
   mediaType?: string;
+  viewerReaction?: string | null;
 }
+
+export const STORY_REACTIONS: { key: string; emoji: string; label: string }[] = [
+  { key: 'fire', emoji: '🔥', label: 'Api' },
+  { key: 'love', emoji: '❤️', label: 'Suka sekali' },
+  { key: 'laugh', emoji: '😂', label: 'Lucu' },
+  { key: 'wow', emoji: '😮', label: 'Wow' },
+  { key: 'like', emoji: '👍', label: 'Suka' },
+];
 
 interface StoriesViewerModalProps {
   isOpen: boolean;
@@ -36,6 +45,8 @@ interface StoriesViewerModalProps {
   currentUserId?: string;
   onCreateStory?: (prompt: string) => Promise<void>;
   onSendReply?: (storyId: string, ownerId: string, message: string) => Promise<void>;
+  onReact?: (storyId: string, reaction: string | null) => Promise<void>;
+  onViewed?: (storyId: string) => void;
   onOpenAskAi?: (agentName: string, ownerName: string, specialty: string) => void;
   onOpenLiveStage?: () => void;
 }
@@ -48,6 +59,8 @@ export default function StoriesViewerModal({
   currentUserId,
   onCreateStory,
   onSendReply,
+  onReact,
+  onViewed,
   onOpenAskAi,
   onOpenLiveStage,
 }: StoriesViewerModalProps) {
@@ -88,9 +101,15 @@ export default function StoriesViewerModal({
     return () => clearInterval(interval);
   }, [isOpen, isPaused, activeStoryIndex, mode, stories.length, onClose]);
 
+  const viewedStoryId = isOpen && stories.length > 0 ? stories[Math.min(activeStoryIndex, stories.length - 1)]?.id : undefined;
+  useEffect(() => {
+    if (viewedStoryId && mode === 'VIEW') onViewed?.(viewedStoryId);
+  }, [viewedStoryId, mode, onViewed]);
+
   if (!isOpen || stories.length === 0) return null;
 
   const currentStory = stories[Math.min(activeStoryIndex, stories.length - 1)];
+  const canReact = Boolean(onReact && currentStory?.ownerId && currentStory.ownerId !== currentUserId);
   const canReply = Boolean(onSendReply && currentStory?.ownerId && currentStory.ownerId !== currentUserId);
 
   const handleNext = () => {
@@ -109,15 +128,23 @@ export default function StoriesViewerModal({
     }
   };
 
-  const handleSendReaction = (emoji: string) => {
-    showToast(`Reaksi ${emoji} belum tersedia untuk Story ini.`);
+  const handleSendReaction = async (reactionKey: string) => {
+    if (!canReact || !currentStory) return;
+    const next = currentStory.viewerReaction === reactionKey ? null : reactionKey;
+    try {
+      await onReact?.(currentStory.id, next);
+      const emoji = STORY_REACTIONS.find(item => item.key === reactionKey)?.emoji || '';
+      showToast(next ? `Reaksi ${emoji} terkirim.` : 'Reaksi dihapus.');
+    } catch (cause) {
+      showToast(cause instanceof Error ? cause.message : 'Reaksi Story belum dapat dikirim.');
+    }
   };
 
   const handleSendReply = async () => {
     if (!replyText.trim() || !canReply || !currentStory) return;
     try {
       await onSendReply?.(currentStory.id, currentStory.ownerId, replyText.trim());
-      showToast("Balasan Story dikirim melalui Direct Message.");
+      showToast("Balasan Story terkirim ke pemilik Story.");
       setReplyText('');
     } catch (cause) {
       showToast(cause instanceof Error ? cause.message : "Balasan Story belum dapat dikirim.");
@@ -253,16 +280,18 @@ export default function StoriesViewerModal({
           <div className="absolute bottom-3 left-3 right-3 z-30 space-y-2">
             {/* Quick Emoji Reaction Buttons */}
             <div className="flex justify-center gap-2">
-              {['🔥', '❤️', '👏', '💡', '🚀'].map((em) => (
+              {STORY_REACTIONS.map((reaction) => (
                 <button
-                  key={em}
+                  key={reaction.key}
                   type="button"
-                  onClick={() => handleSendReaction(em)}
-                  disabled
-                  title="Reaksi Story belum tersedia pada API"
-                  className="w-8 h-8 rounded-full bg-black/50 hover:bg-black/80 backdrop-blur-xs border border-white/30 text-sm flex items-center justify-center transition active:scale-125 opacity-50 cursor-not-allowed"
+                  onClick={() => void handleSendReaction(reaction.key)}
+                  disabled={!canReact}
+                  aria-pressed={currentStory.viewerReaction === reaction.key}
+                  aria-label={`Reaksi ${reaction.label}`}
+                  title={canReact ? `Reaksi ${reaction.label}` : 'Reaksi tersedia untuk Story akun lain setelah masuk'}
+                  className={`w-8 h-8 rounded-full backdrop-blur-xs border text-sm flex items-center justify-center transition active:scale-125 disabled:opacity-50 disabled:cursor-not-allowed ${currentStory.viewerReaction === reaction.key ? 'bg-white/90 border-white scale-110' : 'bg-black/50 hover:bg-black/80 border-white/30'}`}
                 >
-                  {em}
+                  {reaction.emoji}
                 </button>
               ))}
             </div>
@@ -275,7 +304,7 @@ export default function StoriesViewerModal({
                 onChange={(e) => setReplyText(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && void handleSendReply()}
                 disabled={!canReply}
-                placeholder={canReply ? "Balas cerita..." : "Balasan melalui DM belum tersedia"}
+                placeholder={canReply ? "Balas cerita..." : "Masuk untuk membalas Story akun lain"}
                 className="flex-1 px-3.5 py-2 rounded-full bg-white/20 backdrop-blur-md border border-white/30 text-white placeholder-white/60 text-xs font-medium outline-none focus:bg-white/30"
               />
               <button

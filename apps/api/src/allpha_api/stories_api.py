@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from allpha_api.auth import current_user, optional_current_user, service_db_request
 from allpha_api.content_api import MEDIA_FIELDS, _server_db, _media_preview_projection, _storage
-from allpha_api.feed_api import _edges
+from allpha_api.feed_api import _edges, _enqueue_social_notification
 
 router = APIRouter(prefix="/v1/stories", tags=["stories"])
 STORY_FIELDS = (
@@ -29,6 +29,10 @@ class StoryCreate(BaseModel):
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _human_key(item: dict[str, Any]) -> str:
+    return "human:" + str(item.get("owner_id") or "")
 
 
 async def _attach_media(items: list[dict[str, Any]], *, owner_id: str | None = None) -> list[dict[str, Any]]:
@@ -288,15 +292,18 @@ async def list_active_stories(
     profiles_by_id = {str(profile.get("id")): profile for profile in (profiles or [])}
     if user:
         followed, hidden = await _edges(str(user["id"]))
+        # _edges() returns canonical graph node keys ("human:<id>"), never raw IDs.
+        viewer_id = str(user["id"])
         visible = [
             item for item in (rows or [])
-            if str(item.get("owner_id")) not in hidden
+            if _human_key(item) not in hidden
             and (
-                (item.get("visibility") == "public" and (
+                str(item.get("owner_id")) == viewer_id
+                or (item.get("visibility") == "public" and (
                     profiles_by_id.get(str(item.get("owner_id")), {}).get("visibility") == "public"
-                    or str(item.get("owner_id")) in followed
+                    or _human_key(item) in followed
                 ))
-                or (item.get("visibility") == "followers" and str(item.get("owner_id")) in followed)
+                or (item.get("visibility") == "followers" and _human_key(item) in followed)
             )
         ][:limit]
     else:
@@ -317,9 +324,12 @@ async def list_active_stories(
             "avatar_url": creator.get("avatar_url"),
         }
         item["discovery_group"] = (
-            "following" if user and str(item.get("owner_id")) in followed
+            "own" if user and str(item.get("owner_id")) == str(user["id"])
+            else "following" if user and _human_key(item) in followed
             else "suggested_public"
         )
+    if user and items:
+        await _attach_viewer_engagement(items, str(user["id"]))
     return {"items": items, "server_time": now.isoformat(), "media_preview_expires_in": 300}
 
 
@@ -380,3 +390,207 @@ async def archive_my_story(
         raise HTTPException(409, detail={"code": "STORY_UPDATE_CONFLICT", "message": "Story berubah; muat ulang sebelum mencoba lagi."})
     await _cleanup_story_media(str(story_id), str(user["id"]))
     return {"item": updated[0], "message": "Story diarsipkan; media legacy dibersihkan dan penghapusan Cloudinary dimasukkan ke lifecycle provider bila diperlukan."}
+
+
+# ---------------------------------------------------------------------------
+# ENG-P16 Story engagement: views, reactions and private replies.
+# ---------------------------------------------------------------------------
+STORY_REACTIONS = ("like", "love", "laugh", "wow", "sad", "fire")
+STORY_REACTION_EMOJI = {"like": "👍", "love": "❤️", "laugh": "😂", "wow": "😮", "sad": "😢", "fire": "🔥"}
+
+
+class StoryReactionWrite(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reaction: Literal["like", "love", "laugh", "wow", "sad", "fire"]
+
+
+class StoryReplyCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    body: str = Field(min_length=1, max_length=1000)
+
+
+_STORY_NOT_FOUND = {"code": "STORY_NOT_FOUND", "message": "Story tidak ditemukan atau sudah kedaluwarsa."}
+
+
+async def _visible_story(story_id: uuid.UUID, viewer_id: str) -> dict[str, Any]:
+    """Re-apply the same lifecycle, expiry, visibility and block rules as the Story list."""
+    now = _now().isoformat()
+    rows = await _server_db("GET", "content_items", params={
+        "select": STORY_FIELDS, "id": f"eq.{story_id}", "content_type": "eq.story",
+        "status": "eq.published", "moderation_status": "eq.approved",
+        "visibility": "in.(public,followers)", "expires_at": f"gt.{now}",
+        "published_at": f"lte.{now}", "limit": "1",
+    })
+    if not rows:
+        raise HTTPException(404, detail=_STORY_NOT_FOUND)
+    story = rows[0]
+    owner_id = str(story.get("owner_id") or "")
+    if owner_id == viewer_id:
+        return story
+    profiles = await _server_db("GET", "profiles", params={
+        "select": "id,visibility,account_status", "id": f"eq.{owner_id}", "limit": "1",
+    })
+    profile = profiles[0] if profiles else None
+    if not profile or profile.get("account_status", "active") != "active":
+        raise HTTPException(404, detail=_STORY_NOT_FOUND)
+    followed, hidden = await _edges(viewer_id)
+    key = _human_key(story)
+    if key in hidden:
+        raise HTTPException(404, detail=_STORY_NOT_FOUND)
+    if story.get("visibility") == "followers" and key not in followed:
+        raise HTTPException(404, detail=_STORY_NOT_FOUND)
+    if story.get("visibility") == "public" and profile.get("visibility") != "public" and key not in followed:
+        raise HTTPException(404, detail=_STORY_NOT_FOUND)
+    return story
+
+
+async def _attach_viewer_engagement(items: list[dict[str, Any]], viewer_id: str) -> None:
+    ids = [str(item["id"]) for item in items]
+    in_ids = f"in.({','.join(ids)})"
+    views = await _server_db("GET", "story_views", params={
+        "select": "story_id", "story_id": in_ids, "viewer_user_id": f"eq.{viewer_id}", "limit": str(len(ids)),
+    })
+    reactions = await _server_db("GET", "story_reactions", params={
+        "select": "story_id,reaction", "story_id": in_ids, "actor_user_id": f"eq.{viewer_id}", "limit": str(len(ids)),
+    })
+    seen = {str(row.get("story_id")) for row in (views or [])}
+    reaction_by_id = {str(row.get("story_id")): row.get("reaction") for row in (reactions or [])}
+    own_ids = [str(item["id"]) for item in items if str(item.get("owner_id")) == viewer_id]
+    view_counts: dict[str, int] = {}
+    if own_ids:
+        own_views = await _server_db("GET", "story_views", params={
+            "select": "story_id", "story_id": f"in.({','.join(own_ids)})", "limit": "5000",
+        })
+        for row in own_views or []:
+            sid = str(row.get("story_id"))
+            view_counts[sid] = view_counts.get(sid, 0) + 1
+    for item in items:
+        sid = str(item["id"])
+        item["viewer_seen"] = sid in seen or str(item.get("owner_id")) == viewer_id
+        item["viewer_reaction"] = reaction_by_id.get(sid)
+        if sid in own_ids:
+            item["view_count"] = view_counts.get(sid, 0)
+
+
+@router.post("/{story_id}/view")
+async def record_story_view(story_id: uuid.UUID, user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    viewer_id = str(user["id"])
+    story = await _visible_story(story_id, viewer_id)
+    if str(story.get("owner_id")) == viewer_id:
+        return {"recorded": False, "reason": "owner_view"}
+    await _server_db("POST", "story_views", params={"on_conflict": "story_id,viewer_user_id"}, body={
+        "story_id": str(story_id), "viewer_user_id": viewer_id, "last_viewed_at": _now().isoformat(),
+    }, prefer="resolution=merge-duplicates,return=minimal")
+    return {"recorded": True}
+
+
+@router.put("/{story_id}/reaction")
+async def react_to_story(story_id: uuid.UUID, payload: StoryReactionWrite,
+                         user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    viewer_id = str(user["id"])
+    story = await _visible_story(story_id, viewer_id)
+    owner_id = str(story.get("owner_id"))
+    if owner_id == viewer_id:
+        raise HTTPException(422, detail={"code": "SELF_REACTION_NOT_ALLOWED", "message": "Story sendiri tidak dapat diberi reaksi."})
+    rows = await _server_db("POST", "story_reactions", params={
+        "on_conflict": "story_id,actor_user_id", "select": "story_id,actor_user_id,reaction,updated_at",
+    }, body={"story_id": str(story_id), "actor_user_id": viewer_id, "reaction": payload.reaction,
+             "updated_at": _now().isoformat()}, prefer="resolution=merge-duplicates,return=representation")
+    if not rows:
+        raise HTTPException(409, detail={"code": "STORY_REACTION_NOT_RECORDED", "message": "Reaksi Story tidak dapat disimpan."})
+    await _enqueue_social_notification(
+        owner_id, f"story_reaction:{story_id}:{viewer_id}:{payload.reaction}",
+        "Reaksi baru di Story Anda",
+        f"Seseorang bereaksi {STORY_REACTION_EMOJI[payload.reaction]} pada Story Anda.",
+        {"type": "story_reaction", "story_id": str(story_id), "reaction": payload.reaction},
+    )
+    return {"reaction": rows[0]}
+
+
+@router.delete("/{story_id}/reaction")
+async def remove_story_reaction(story_id: uuid.UUID, user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    viewer_id = str(user["id"])
+    await _visible_story(story_id, viewer_id)
+    rows = await _server_db("DELETE", "story_reactions", params={
+        "story_id": f"eq.{story_id}", "actor_user_id": f"eq.{viewer_id}", "select": "story_id",
+    }, prefer="return=representation")
+    return {"removed": bool(rows)}
+
+
+@router.post("/{story_id}/replies", status_code=201)
+async def reply_to_story(story_id: uuid.UUID, payload: StoryReplyCreate,
+                         user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    viewer_id = str(user["id"])
+    body = payload.body.strip()
+    if not body:
+        raise HTTPException(422, detail={"code": "STORY_REPLY_EMPTY", "message": "Balasan tidak boleh kosong."})
+    story = await _visible_story(story_id, viewer_id)
+    owner_id = str(story.get("owner_id"))
+    if owner_id == viewer_id:
+        raise HTTPException(422, detail={"code": "SELF_REPLY_NOT_ALLOWED", "message": "Story sendiri tidak dapat dibalas."})
+    rows = await _server_db("POST", "story_replies", params={"select": "id,story_id,actor_user_id,body,created_at"},
+                            body={"story_id": str(story_id), "actor_user_id": viewer_id, "body": body},
+                            prefer="return=representation")
+    if not rows:
+        raise HTTPException(409, detail={"code": "STORY_REPLY_NOT_RECORDED", "message": "Balasan Story tidak dapat disimpan."})
+    await _enqueue_social_notification(
+        owner_id, f"story_reply:{rows[0]['id']}", "Balasan baru di Story Anda",
+        body[:140], {"type": "story_reply", "story_id": str(story_id), "reply_id": str(rows[0]["id"])},
+    )
+    return {"reply": rows[0]}
+
+
+@router.get("/{story_id}/activity")
+async def get_story_activity(story_id: uuid.UUID, user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    """Owner-only viewers, reactions and replies; never exposed to other viewers."""
+    owner_id = str(user["id"])
+    rows = await _server_db("GET", "content_items", params={
+        "select": "id,owner_id,status,expires_at", "id": f"eq.{story_id}", "owner_id": f"eq.{owner_id}",
+        "content_type": "eq.story", "limit": "1",
+    })
+    if not rows:
+        raise HTTPException(404, detail=_STORY_NOT_FOUND)
+    views = await _server_db("GET", "story_views", params={
+        "select": "viewer_user_id,first_viewed_at,last_viewed_at", "story_id": f"eq.{story_id}",
+        "order": "last_viewed_at.desc", "limit": "500",
+    }) or []
+    reactions = await _server_db("GET", "story_reactions", params={
+        "select": "actor_user_id,reaction,updated_at", "story_id": f"eq.{story_id}",
+        "order": "updated_at.desc", "limit": "500",
+    }) or []
+    replies = await _server_db("GET", "story_replies", params={
+        "select": "id,actor_user_id,body,created_at", "story_id": f"eq.{story_id}", "status": "eq.visible",
+        "order": "created_at.desc", "limit": "200",
+    }) or []
+    actor_ids = sorted({str(r.get("viewer_user_id") or r.get("actor_user_id")) for r in [*views, *reactions, *replies]})
+    profiles = await _server_db("GET", "profiles", params={
+        "select": "id,username,display_name,avatar_url,account_status",
+        "id": f"in.({','.join(actor_ids)})", "limit": str(len(actor_ids)),
+    }) if actor_ids else []
+    by_id = {str(p["id"]): p for p in (profiles or []) if p.get("account_status", "active") == "active"}
+
+    def actor(uid: Any) -> dict[str, Any] | None:
+        profile = by_id.get(str(uid))
+        if not profile:
+            return None
+        return {"id": str(uid), "username": profile.get("username"),
+                "display_name": profile.get("display_name") or profile.get("username"),
+                "avatar_url": profile.get("avatar_url")}
+
+    reaction_by_actor = {str(r["actor_user_id"]): r.get("reaction") for r in reactions}
+    viewers = [
+        {"user": actor(v["viewer_user_id"]), "last_viewed_at": v.get("last_viewed_at"),
+         "reaction": reaction_by_actor.get(str(v["viewer_user_id"]))}
+        for v in views if actor(v["viewer_user_id"])
+    ]
+    reaction_counts: dict[str, int] = {}
+    for r in reactions:
+        reaction_counts[str(r.get("reaction"))] = reaction_counts.get(str(r.get("reaction")), 0) + 1
+    return {
+        "story_id": str(story_id),
+        "view_count": len(views),
+        "viewers": viewers,
+        "reaction_counts": reaction_counts,
+        "replies": [{"id": str(r["id"]), "user": actor(r["actor_user_id"]), "body": r.get("body"),
+                     "created_at": r.get("created_at")} for r in replies if actor(r["actor_user_id"])],
+    }

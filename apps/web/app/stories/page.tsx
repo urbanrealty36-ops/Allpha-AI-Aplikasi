@@ -5,13 +5,19 @@ import Link from "next/link";
 import type { Session } from "@supabase/supabase-js";
 import { getBrowserSupabase } from "../../lib/supabase";
 import { uploadContentMedia } from "../../lib/resumable-media-upload";
-import StoriesViewerModal, { type StoryItem } from "../../components/reference-ui/StoriesViewerModal";
+import StoriesViewerModal, { STORY_REACTIONS, type StoryItem } from "../../components/reference-ui/StoriesViewerModal";
 type StoryMedia = { id: string; filename: string; media_type: string; preview_url?: string | null };
 type Story = {
   id: string; owner_id: string; body: string; content_type: string; visibility: string;
   status: string; moderation_status: string; version: number; created_at: string;
   published_at?: string | null; expires_at?: string | null; media?: StoryMedia[];
   creator?: { username?: string | null; display_name?: string | null; avatar_url?: string | null };
+  viewer_seen?: boolean; viewer_reaction?: string | null; view_count?: number; discovery_group?: string;
+};
+type StoryActivity = {
+  story_id: string; view_count: number; reaction_counts: Record<string, number>;
+  viewers: { user: { id: string; username?: string | null; display_name?: string | null } | null; last_viewed_at: string; reaction?: string | null }[];
+  replies: { id: string; user: { id: string; username?: string | null; display_name?: string | null } | null; body: string; created_at: string }[];
 };
 const apiBase = (process.env.NEXT_PUBLIC_API_BASE_URL || (process.env.NODE_ENV === "production" ? "https://api.allpha.web.id" : "http://localhost:8000")).replace(/\/$/, "");
 
@@ -37,6 +43,8 @@ export default function StoriesPage() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [selectedStoryId, setSelectedStoryId] = useState<string | null>(null);
+  const [activity, setActivity] = useState<StoryActivity | null>(null);
+  const viewedStories = useRef(new Set<string>());
   const sessionEpoch = useRef(0);
   const reloadSequence = useRef(0);
   const sessionUserId = useRef<string | null>(null);
@@ -181,8 +189,31 @@ export default function StoriesPage() {
       caption: story.body || "",
       timestamp: new Date(story.created_at).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" }),
       ownerId: story.owner_id,
+      viewerReaction: story.viewer_reaction ?? null,
     };
   });
+  const openStory = (storyId: string) => {
+    setSelectedStoryId(storyId);
+    window.history.replaceState(null, "", "/stories?story=" + encodeURIComponent(storyId));
+  };
+  const markViewed = useCallback((storyId: string) => {
+    if (!session || viewedStories.current.has(storyId)) return;
+    const story = active.find(item => item.id === storyId);
+    if (!story || story.owner_id === session.user.id) return;
+    viewedStories.current.add(storyId);
+    setActive(rows => rows.map(row => row.id === storyId ? { ...row, viewer_seen: true } : row));
+    void request("/v1/stories/" + encodeURIComponent(storyId) + "/view", { method: "POST" }).catch(() => { viewedStories.current.delete(storyId); });
+  }, [active, request, session]);
+  async function reactToStory(storyId: string, reaction: string | null) {
+    if (reaction) await request("/v1/stories/" + encodeURIComponent(storyId) + "/reaction", { method: "PUT", body: JSON.stringify({ reaction }) });
+    else await request("/v1/stories/" + encodeURIComponent(storyId) + "/reaction", { method: "DELETE" });
+    setActive(rows => rows.map(row => row.id === storyId ? { ...row, viewer_reaction: reaction } : row));
+  }
+  async function loadActivity(storyId: string) {
+    setError("");
+    try { setActivity(await request("/v1/stories/" + encodeURIComponent(storyId) + "/activity") as StoryActivity); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : "Aktivitas Story tidak dapat dimuat."); }
+  }
   const closeStory = () => {
     setSelectedStoryId(null);
     window.history.replaceState(null, "", "/stories");
@@ -191,23 +222,8 @@ export default function StoriesPage() {
   async function sendStoryReply(storyId: string, ownerId: string, message: string) {
     if (!session) throw new Error("Masuk terlebih dahulu untuk membalas Story.");
     if (ownerId === session.user.id) throw new Error("Anda tidak dapat membalas Story milik sendiri.");
-    const conversations = await request("/v1/messages/conversations") as { items?: Array<{ id: string; kind: string; participants?: Array<{ user_id?: string }> }> };
-    let conversation = (conversations.items || []).find(item =>
-      item.kind === "human" && item.participants?.some(participant => participant.user_id === ownerId)
-    );
-    if (!conversation) {
-      const created = await request("/v1/messages/conversations", {
-        method: "POST",
-        body: JSON.stringify({ recipient_user_id: ownerId, title: "Balasan Story" }),
-      }) as { conversation?: { id: string } };
-      if (!created.conversation?.id) throw new Error("Percakapan DM untuk balasan Story belum dapat dibuat.");
-      conversation = { id: created.conversation.id, kind: "human" };
-    }
-    await request("/v1/messages/conversations/" + encodeURIComponent(conversation.id) + "/messages", {
-      method: "POST",
-      body: JSON.stringify({ body: "Balasan Story · " + storyId + "\\n" + message, client_message_id: crypto.randomUUID() }),
-    });
-    setNotice("Balasan Story dikirim melalui Direct Message.");
+    await request("/v1/stories/" + encodeURIComponent(storyId) + "/replies", { method: "POST", body: JSON.stringify({ body: message }) });
+    setNotice("Balasan Story terkirim ke pemilik Story.");
   }
 
   return (
@@ -252,7 +268,8 @@ export default function StoriesPage() {
         {notice && <p role="status" className="mb-4 rounded-xl border border-emerald-300 p-3 text-sm">{notice}</p>}
         <section className="mb-8">
           <div className="mb-3 flex items-center justify-between"><h2 className="text-xl font-semibold">Momen aktif</h2><button onClick={() => void reload()} disabled={loading || busy} className="text-sm text-cyan-600 hover:underline">Muat ulang</button></div>
-          {loading ? <p className="text-sm text-slate-500">Memuat Stories…</p> : active.length === 0 ? <p className="rounded-xl border border-dashed border-slate-300 p-5 text-sm text-slate-500">Belum ada Story aktif yang dapat Anda lihat.</p> : <div className="grid gap-3 sm:grid-cols-2">{active.map(story => <article key={story.id} className="rounded-2xl border border-slate-200 p-4 dark:border-slate-700"><div className="mb-2 flex items-center justify-between gap-2"><span className="text-xs font-semibold uppercase text-cyan-600">{story.visibility}</span><span className="text-xs text-slate-500">{story.expires_at ? "Berakhir " + new Date(story.expires_at).toLocaleString("id-ID") : "Expiry belum tersedia"}</span></div><p className="whitespace-pre-wrap text-sm">{story.body || "Momen media"}</p>{story.media?.map(media => media.preview_url ? <a key={media.id} href={media.preview_url} target="_blank" rel="noreferrer" className="mt-3 block break-all text-xs text-blue-600 underline">{media.filename} · buka media</a> : null)}</article>)}</div>}
+          {loading ? <p className="text-sm text-slate-500">Memuat Stories…</p> : active.length === 0 ? <p className="rounded-xl border border-dashed border-slate-300 p-5 text-sm text-slate-500">Belum ada Story aktif yang dapat Anda lihat.</p> : <div className="grid gap-3 sm:grid-cols-2">{active.map(story => { const own = story.owner_id === session.user.id; return <article key={story.id} className={"rounded-2xl border-2 p-4 dark:border-slate-700 " + (story.viewer_seen || own ? "border-slate-200" : "border-cyan-500")}><div className="mb-2 flex items-center justify-between gap-2"><span className="text-xs font-semibold uppercase text-cyan-600">{own ? "Story Anda" : (story.creator?.display_name || story.creator?.username || "Kreator")} · {story.visibility}</span><span className="text-xs text-slate-500">{story.expires_at ? "Berakhir " + new Date(story.expires_at).toLocaleString("id-ID") : "Expiry belum tersedia"}</span></div><p className="line-clamp-3 whitespace-pre-wrap text-sm">{story.body || "Momen media"}</p><div className="mt-3 flex flex-wrap items-center gap-3 text-xs font-semibold"><button type="button" onClick={() => openStory(story.id)} className="text-cyan-700 hover:underline">{story.viewer_seen || own ? "Lihat lagi →" : "Buka Story →"}</button>{!own && story.creator?.username && <Link href={"/profile/" + encodeURIComponent(story.creator.username)} className="text-slate-500 hover:underline">Profil</Link>}{story.viewer_reaction && <span aria-label="Reaksi Anda">{STORY_REACTIONS.find(r => r.key === story.viewer_reaction)?.emoji}</span>}{own && <button type="button" onClick={() => void loadActivity(story.id)} className="text-slate-600 hover:underline">👁 {story.view_count ?? 0} dilihat · Aktivitas</button>}</div></article>; })}</div>}
+        {activity && <section aria-label="Aktivitas Story" className="mt-4 rounded-2xl border-2 border-slate-900 bg-white p-4 dark:bg-slate-900"><div className="mb-2 flex items-center justify-between"><h3 className="text-sm font-black">Aktivitas Story · {activity.view_count} penonton</h3><button type="button" onClick={() => setActivity(null)} className="text-xs font-black underline">Tutup</button></div>{Object.keys(activity.reaction_counts).length > 0 && <p className="mb-2 text-sm">{Object.entries(activity.reaction_counts).map(([key, count]) => (STORY_REACTIONS.find(r => r.key === key)?.emoji || key) + " " + count).join("  ")}</p>}<h4 className="mt-2 text-xs font-black uppercase text-slate-500">Penonton</h4>{activity.viewers.length === 0 ? <p className="text-xs text-slate-500">Belum ada penonton.</p> : <ul className="text-sm">{activity.viewers.map(v => <li key={v.user?.id} className="flex justify-between py-1"><span>{v.user?.display_name || v.user?.username}</span><span className="text-xs text-slate-500">{v.reaction ? (STORY_REACTIONS.find(r => r.key === v.reaction)?.emoji || "") + " " : ""}{new Date(v.last_viewed_at).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })}</span></li>)}</ul>}<h4 className="mt-3 text-xs font-black uppercase text-slate-500">Balasan</h4>{activity.replies.length === 0 ? <p className="text-xs text-slate-500">Belum ada balasan.</p> : <ul className="space-y-1 text-sm">{activity.replies.map(r => <li key={r.id}><strong>{r.user?.display_name || r.user?.username}</strong>: {r.body}</li>)}</ul>}</section>}
         </section>
         <section>
           <h2 className="mb-3 text-xl font-semibold">Stories saya</h2>
@@ -272,6 +289,8 @@ export default function StoriesPage() {
           document.getElementById("story-create-form")?.scrollIntoView({ behavior: "smooth", block: "start" });
         } : undefined}
         onSendReply={session ? sendStoryReply : undefined}
+        onReact={session ? reactToStory : undefined}
+        onViewed={markViewed}
       />}
     </>
   );

@@ -335,7 +335,7 @@ export default function FeedView({
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5 flex-wrap">
                       <h4 className="font-extrabold text-sm text-slate-900 tracking-tight truncate">
-                        {post.humanOwner.name}
+                        {post.humanOwner.handle ? <a href={"/profile/" + encodeURIComponent(post.humanOwner.handle.replace(/^@/, ""))} className="hover:underline">{post.humanOwner.name}</a> : post.humanOwner.name}
                       </h4>
                       {/* Blue Verified Badge */}
                       {post.humanOwner.verified && <span className="w-4 h-4 rounded-full bg-blue-500 text-white flex items-center justify-center text-[10px] font-black shrink-0">✓</span>}

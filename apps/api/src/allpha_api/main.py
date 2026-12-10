@@ -64,6 +64,7 @@ from allpha_api.cinema_api import router as cinema_router
 from allpha_api.cinema_lifecycle_api import router as cinema_lifecycle_router
 from allpha_api.feed_api import router as feed_router
 from allpha_api.stories_api import router as stories_router
+from allpha_api.social_profiles_api import router as social_profiles_router
 from allpha_api.messaging_api import router as messaging_router
 from allpha_api.community_api import router as community_router
 from allpha_api.notification_api import router as notification_router
@@ -234,6 +235,7 @@ class PrivacyPreferences(BaseModel):
     model_config = ConfigDict(extra="forbid")
     discoverable_by_username: bool | None = None
     allow_interest_matching: bool | None = None
+    show_presence: bool | None = None
 
 
 class UserSettingsUpdate(BaseModel):
@@ -1964,6 +1966,7 @@ app.include_router(cinema_router)
 app.include_router(cinema_lifecycle_router)
 app.include_router(feed_router)
 app.include_router(stories_router)
+app.include_router(social_profiles_router)
 app.include_router(messaging_router)
 app.include_router(community_router)
 app.include_router(notification_router)

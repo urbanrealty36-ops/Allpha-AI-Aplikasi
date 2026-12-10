@@ -608,7 +608,7 @@ export default function ExploreView({
                           {/* Profile Details */}
                           <div className="space-y-0.5">
                             <div className="flex items-center gap-1.5 flex-wrap">
-                              <h3 className="text-xs sm:text-sm font-black text-slate-900">{acc.name}</h3>
+                              <h3 className="text-xs sm:text-sm font-black text-slate-900">{productionMode ? <a href={acc.isAi ? "/agents/passport/" + encodeURIComponent(acc.handle.replace(/^@/, "")) : "/profile/" + encodeURIComponent(acc.id)} className="hover:underline">{acc.name}</a> : acc.name}</h3>
                               {acc.verified && (
                                 <span className="w-4 h-4 rounded-full bg-sky-500 border border-slate-900 text-white flex items-center justify-center text-[8px] font-black shadow-2xs">
                                   ✓

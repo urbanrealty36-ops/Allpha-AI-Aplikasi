@@ -66,7 +66,8 @@ type Routes = {
 type NativeContentItem = { id: string; body: string; content_type: string; visibility: string; status: string; moderation_status: string; version: number; media?: { id: string; filename: string; media_type: string; status: string }[] };
 type NativeFeedItem = { authorship?: { type: "human_agent" | "agent_attributed" | "human"; disclosure?: string | null }; id: string; owner_id: string; ai_agent_id?: string | null; author_type?: "human" | "agent"; agent?: { id: string; handle: string; display_name: string; avatar_url?: string | null; description?: string | null; disclosure?: string | null } | null; body: string; content_type: string; published_at?: string | null; created_at: string; creator?: { username?: string | null; display_name?: string | null; avatar_url?: string | null }; media?: { id: string; filename: string; media_type: string; preview_url?: string | null }[]; engagement?: { likes: number; comments: number; saves: number; shares?: number }; viewer_reaction?: string | null; saved?: boolean };
 type NativeFeedComment = { id: string; actor_user_id: string; body: string; created_at: string; parent_comment_id?: string | null };
-type NativeStory = { id: string; owner_id: string; body: string; content_type: string; visibility: string; status: string; moderation_status: string; version: number; created_at: string; published_at?: string | null; expires_at?: string | null; creator?: { username?: string | null; display_name?: string | null; avatar_url?: string | null }; media?: { id: string; filename: string; media_type: string; status?: string; scan_status?: string; processed_at?: string | null; preview_url?: string | null }[] };
+type NativeStory = { id: string; owner_id: string; body: string; content_type: string; visibility: string; status: string; moderation_status: string; version: number; created_at: string; published_at?: string | null; expires_at?: string | null; creator?: { username?: string | null; display_name?: string | null; avatar_url?: string | null }; media?: { id: string; filename: string; media_type: string; status?: string; scan_status?: string; processed_at?: string | null; preview_url?: string | null }[]; viewer_seen?: boolean; viewer_reaction?: string | null; view_count?: number };
+const NATIVE_STORY_REACTIONS = [{ key: "fire", emoji: "🔥" }, { key: "love", emoji: "❤️" }, { key: "laugh", emoji: "😂" }, { key: "wow", emoji: "😮" }, { key: "like", emoji: "👍" }] as const;
 
 
 type NativeContentFile = { uri: string; name: string; mimeType?: string | null; size?: number | null };
@@ -92,7 +93,7 @@ type RuntimeExecutionEvent = { id: string; sequence: number; trace_id: string; e
 type KnowledgeSource = { id: string; filename: string; size_bytes: number; sha256: string; status: string; processing_stage: string; sensitivity?: "public" | "internal" | "confidential" | "restricted" | null; error_code?: string | null; created_at: string; latest_job?: { id: string; status: string; stage: string; attempt: number; progress: number; error_code?: string | null } | null };
 type KnowledgeRetrievalResult = { source_id: string; source_version: number; chunk_id: string; content: string; content_sha256: string; source_location: Record<string, unknown>; sensitivity: string; retrieval_method: "vector" | "keyword" | "hybrid"; score: number; provider_id?: string | null; model_id?: string | null; model_version?: string | null; index_generation?: string | null };
 type Profile = { id: string; username: string | null; display_name: string; avatar_url: string | null; bio: string; locale: "id-ID" | "en-US"; visibility: "public" | "private"; account_status?: "active" | "deactivation_requested"; created_at?: string };
-type Settings = { theme: "light" | "dark" | "system"; notification_preferences: { product_updates: boolean; security_alerts: boolean; social_activity: boolean }; privacy_settings: { discoverable_by_username: boolean; allow_interest_matching: boolean }; updated_at?: string };
+type Settings = { theme: "light" | "dark" | "system"; notification_preferences: { product_updates: boolean; security_alerts: boolean; social_activity: boolean }; privacy_settings: { discoverable_by_username: boolean; allow_interest_matching: boolean; show_presence: boolean }; updated_at?: string };
 type SocialEdge = { id: string; target_user_id?: string; actor_user_id?: string; actor_node_type?: "human" | "agent"; target_node_type?: "human" | "agent"; actor_agent_id?: string | null; target_agent_id?: string | null; edge_type: "follow" | "block" | "mute"; status?: string };
 type SocialInterest = { interest_key: string; preference: "interested" | "not_interested" };
 type InterestCatalogItem = { interest_key: string; label: string; category: string; sensitivity: "standard" | "sensitive" };
@@ -532,6 +533,8 @@ function Profile({ session, initialTab = "profile", initialStoryId, initialConte
   const [storyItems, setStoryItems] = useState<NativeStory[]>([]);
   const [activeStories, setActiveStories] = useState<NativeStory[]>([]);
   const [selectedStoryId, setSelectedStoryId] = useState<string | null>(initialStoryId ?? null);
+  const [storyReplyDraft, setStoryReplyDraft] = useState("");
+  const [storyActivity, setStoryActivity] = useState<{ story_id: string; view_count: number; reaction_counts: Record<string, number>; viewers: { user: { id: string; display_name?: string | null; username?: string | null } | null; reaction?: string | null }[]; replies: { id: string; user: { display_name?: string | null; username?: string | null } | null; body: string }[] } | null>(null);
   const [storyBody, setStoryBody] = useState("");
   const [storyVisibility, setStoryVisibility] = useState<"public" | "followers" | "private">("public");
   const [storyTtl, setStoryTtl] = useState(24);
@@ -704,6 +707,49 @@ function Profile({ session, initialTab = "profile", initialStoryId, initialConte
     const body = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(body?.error?.message || body?.detail?.message || "Permintaan gagal (" + response.status + ").");
     return body;
+  }
+
+  // ENG-P18 presence: report foreground/background state; visibility to others is enforced by the API.
+  useEffect(() => {
+    let stopped = false;
+    const beat = (status: "online" | "away") => {
+      if (stopped) return;
+      void fetch(apiBase + "/v1/presence/heartbeat", { method: "POST", headers: { Authorization: "Bearer " + session.access_token, "Content-Type": "application/json" }, body: JSON.stringify({ status, surface: "native" }) }).catch(() => undefined);
+    };
+    beat(AppState.currentState === "active" ? "online" : "away");
+    const timer = setInterval(() => beat(AppState.currentState === "active" ? "online" : "away"), 45000);
+    const subscription = AppState.addEventListener("change", (next) => beat(next === "active" ? "online" : "away"));
+    return () => { stopped = true; clearInterval(timer); subscription.remove(); };
+  }, [session.access_token]);
+
+  async function openNativeStory(story: NativeStory) {
+    setSelectedStoryId(story.id); setStoryReplyDraft("");
+    if (story.owner_id === session.user.id || story.viewer_seen) return;
+    setActiveStories(rows => rows.map(row => row.id === story.id ? { ...row, viewer_seen: true } : row));
+    try { await apiRequest("/v1/stories/" + encodeURIComponent(story.id) + "/view", { method: "POST" }); } catch { /* view receipts are best-effort */ }
+  }
+
+  async function reactNativeStory(story: NativeStory, reaction: string) {
+    const next = story.viewer_reaction === reaction ? null : reaction;
+    try {
+      if (next) await apiRequest("/v1/stories/" + encodeURIComponent(story.id) + "/reaction", { method: "PUT", body: JSON.stringify({ reaction: next }) });
+      else await apiRequest("/v1/stories/" + encodeURIComponent(story.id) + "/reaction", { method: "DELETE" });
+      setActiveStories(rows => rows.map(row => row.id === story.id ? { ...row, viewer_reaction: next } : row));
+    } catch (error) { setMessage(error instanceof Error ? error.message : "Reaksi Story gagal dikirim."); }
+  }
+
+  async function replyNativeStory(story: NativeStory) {
+    const body = storyReplyDraft.trim();
+    if (!body) return;
+    try {
+      await apiRequest("/v1/stories/" + encodeURIComponent(story.id) + "/replies", { method: "POST", body: JSON.stringify({ body }) });
+      setStoryReplyDraft(""); setMessage("Balasan Story terkirim ke pemilik Story.");
+    } catch (error) { setMessage(error instanceof Error ? error.message : "Balasan Story gagal dikirim."); }
+  }
+
+  async function loadNativeStoryActivity(storyId: string) {
+    try { setStoryActivity(await apiRequest("/v1/stories/" + encodeURIComponent(storyId) + "/activity")); }
+    catch (error) { setMessage(error instanceof Error ? error.message : "Aktivitas Story tidak dapat dimuat."); }
   }
 
   useEffect(() => {
@@ -1516,7 +1562,7 @@ function Profile({ session, initialTab = "profile", initialStoryId, initialConte
     let active = true; setLoading(true); setError("");
     Promise.all([apiRequest("/v1/me"), apiRequest("/v1/me/settings")])
       .then(([identity, preferences]) => {
-        if (active) { setProfile(identity.profile || null); setSettings(preferences.settings ? { ...preferences.settings, privacy_settings: { discoverable_by_username: preferences.settings.privacy_settings?.discoverable_by_username === true, allow_interest_matching: preferences.settings.privacy_settings?.allow_interest_matching === true } } : null); }
+        if (active) { setProfile(identity.profile || null); setSettings(preferences.settings ? { ...preferences.settings, privacy_settings: { discoverable_by_username: preferences.settings.privacy_settings?.discoverable_by_username === true, allow_interest_matching: preferences.settings.privacy_settings?.allow_interest_matching === true, show_presence: preferences.settings.privacy_settings?.show_presence === true } } : null); }
       }).catch(e => { if (active) setError(e instanceof Error ? e.message : "Koneksi gagal."); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
@@ -2322,12 +2368,17 @@ function Profile({ session, initialTab = "profile", initialStoryId, initialConte
         </View>}
         <Text style={s.muted}>Reward finansial tidak diterbitkan otomatis. Progres diproses oleh API dengan kunci idempotensi.</Text>
       </> : tab === "stories" ? <>
-        {initialStoryId && <View style={s.socialRow}>
+        {selectedStoryId && <View style={s.socialRow}>
           <Text style={s.kicker}>STORY TERPILIH</Text>
           {storyBusy ? <Text style={s.muted}>Memuat Story…</Text> : activeStories.find(story => story.id === selectedStoryId) ? <>
             <Text style={s.body}>{activeStories.find(story => story.id === selectedStoryId)?.creator?.display_name || activeStories.find(story => story.id === selectedStoryId)?.creator?.username || "Story"}</Text>
             <Text style={s.muted}>{activeStories.find(story => story.id === selectedStoryId)?.body || "Momen media"}</Text>
             {(activeStories.find(story => story.id === selectedStoryId)?.media || []).map(media => media.preview_url ? <Button key={media.id} title={"Buka " + media.filename} secondary onPress={() => void Linking.openURL(media.preview_url!)} /> : null)}
+            {(() => { const story = activeStories.find(item => item.id === selectedStoryId); if (!story || story.owner_id === session.user.id) return null; return <>
+              <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>{NATIVE_STORY_REACTIONS.map(reaction => <Button key={reaction.key} title={(story.viewer_reaction === reaction.key ? "✓ " : "") + reaction.emoji} secondary={story.viewer_reaction !== reaction.key} onPress={() => void reactNativeStory(story, reaction.key)} />)}</View>
+              <TextInput accessibilityLabel="Balas Story" value={storyReplyDraft} onChangeText={setStoryReplyDraft} maxLength={1000} style={field} placeholder="Balas Story…" placeholderTextColor="#8B94AC"/>
+              <Button title="Kirim balasan" disabled={!storyReplyDraft.trim()} onPress={() => void replyNativeStory(story)} />
+            </>; })()}
           </> : <Text style={s.muted}>Story tidak tersedia, tidak dapat diakses, atau sudah kedaluwarsa.</Text>}
           <Button title="Tutup Story" secondary onPress={() => setSelectedStoryId(null)} />
         </View>}
@@ -2339,7 +2390,8 @@ function Profile({ session, initialTab = "profile", initialStoryId, initialConte
         <Button title={storyFile ? "Media: "+storyFile.name : "Pilih gambar/video"} secondary disabled={storyBusy} onPress={()=>void chooseStoryMedia()}/>{storyFile && <Text style={s.muted}>{storyFile.mimeType} · {storyFile.size ? (storyFile.size/1048576).toFixed(2)+" MB" : "ukuran tidak diketahui"}</Text>}
         {storyUploadProgress > 0 && <Text style={s.muted}>Unggah resumable: {storyUploadProgress}%</Text>}
         <Button title={storyBusy ? "Memproses…" : "Kirim Story ke moderasi"} disabled={storyBusy || (!storyBody.trim() && !storyFile)} onPress={()=>void createNativeStory()}/><Button title="Muat ulang Stories" secondary disabled={storyBusy} onPress={()=>void loadNativeStories()}/>
-        <Text style={s.kicker}>MOMEN AKTIF</Text>{activeStories.length===0 ? <Text style={s.muted}>Belum ada Story aktif yang dapat Anda lihat.</Text> : activeStories.map(story=><View key={story.id} style={s.socialRow}><Text style={s.body}>{story.body || "Momen media"}</Text><Text style={s.muted}>{story.visibility} · {story.expires_at ? "Berakhir "+new Date(story.expires_at).toLocaleString("id-ID") : "Expiry belum tersedia"}</Text>{(story.media||[]).map(media=>media.preview_url?<Button key={media.id} title={"Buka "+media.filename} secondary onPress={()=>void Linking.openURL(media.preview_url!)}/>:null)}</View>)}
+        <Text style={s.kicker}>MOMEN AKTIF</Text>{activeStories.length===0 ? <Text style={s.muted}>Belum ada Story aktif yang dapat Anda lihat.</Text> : activeStories.map(story=><View key={story.id} style={s.socialRow}><Text style={s.body}>{story.owner_id===session.user.id ? "Story Anda" : (story.creator?.display_name || story.creator?.username || "Kreator")}{story.viewer_seen || story.owner_id===session.user.id ? "" : " · baru"}</Text><Text style={s.muted}>{story.body || "Momen media"}</Text><Text style={s.muted}>{story.visibility} · {story.expires_at ? "Berakhir "+new Date(story.expires_at).toLocaleString("id-ID") : "Expiry belum tersedia"}</Text><Button title={story.viewer_seen || story.owner_id===session.user.id ? "Lihat lagi" : "Buka Story"} secondary onPress={()=>void openNativeStory(story)}/>{story.owner_id===session.user.id && <Button title={"👁 "+(story.view_count ?? 0)+" dilihat · Aktivitas"} secondary onPress={()=>void loadNativeStoryActivity(story.id)}/>}</View>)}
+        {storyActivity && <View style={s.socialRow}><Text style={s.kicker}>AKTIVITAS STORY · {storyActivity.view_count} PENONTON</Text><Text style={s.muted}>{Object.entries(storyActivity.reaction_counts).map(([key,count])=>(NATIVE_STORY_REACTIONS.find(r=>r.key===key)?.emoji || key)+" "+count).join("  ") || "Belum ada reaksi."}</Text>{storyActivity.viewers.map(viewer=><Text key={viewer.user?.id} style={s.body}>{viewer.user?.display_name || viewer.user?.username}{viewer.reaction ? " "+(NATIVE_STORY_REACTIONS.find(r=>r.key===viewer.reaction)?.emoji || "") : ""}</Text>)}{storyActivity.replies.map(reply=><Text key={reply.id} style={s.muted}>{(reply.user?.display_name || reply.user?.username || "Akun")+": "+reply.body}</Text>)}<Button title="Tutup aktivitas" secondary onPress={()=>setStoryActivity(null)}/></View>}
         <Text style={s.kicker}>STORIES SAYA</Text>{storyItems.length===0 ? <Text style={s.muted}>Belum ada Story pada akun ini.</Text> : storyItems.map(story=><View key={story.id} style={s.socialRow}><Text style={s.body}>{story.status} · {story.moderation_status}</Text><Text style={s.muted}>{story.body || "Momen media"} · {story.expires_at ? "Expiry: "+new Date(story.expires_at).toLocaleString("id-ID") : "Expiry dimulai setelah publikasi disetujui"}</Text>{story.status!=="archived" && story.status!=="deleted" && <Button title="Arsipkan Story" secondary disabled={storyBusy} onPress={()=>void archiveNativeStory(story)}/>}</View>)}
       </> : tab === "profile" ? profile ? <>
         <Text style={s.muted}>Perubahan disimpan melalui API Allpha dan sesi akun Anda.</Text>
@@ -2364,6 +2416,9 @@ function Profile({ session, initialTab = "profile", initialStoryId, initialConte
         <Text style={s.body}>Pencocokan minat untuk Discovery (opt-in)</Text>
         <Text style={s.muted}>Jika aktif, minat yang Anda pilih dapat dipakai untuk menemukan pengguna lain yang juga mengizinkan pencocokan minat. Ini tidak mengubah visibilitas profil atau membuka data privat.</Text>
         <View style={{ flexDirection: "row", gap: 8 }}><Button title="Izinkan pencocokan minat" secondary={!settings.privacy_settings.allow_interest_matching} onPress={() => setSettings({ ...settings, privacy_settings: { ...settings.privacy_settings, allow_interest_matching: true } })}/><Button title="Nonaktifkan" secondary={settings.privacy_settings.allow_interest_matching} onPress={() => setSettings({ ...settings, privacy_settings: { ...settings.privacy_settings, allow_interest_matching: false } })}/></View>
+        <Text style={s.body}>Status online (opt-in)</Text>
+        <Text style={s.muted}>Jika aktif, akun yang Anda setujui sebagai pengikut dapat melihat status online dan waktu terakhir aktif Anda. Akun yang diblokir tidak pernah melihatnya.</Text>
+        <View style={{ flexDirection: "row", gap: 8 }}><Button title="Tampilkan" secondary={!settings.privacy_settings.show_presence} onPress={() => setSettings({ ...settings, privacy_settings: { ...settings.privacy_settings, show_presence: true } })}/><Button title="Sembunyikan" secondary={settings.privacy_settings.show_presence} onPress={() => setSettings({ ...settings, privacy_settings: { ...settings.privacy_settings, show_presence: false } })}/></View>
         <Button title={busy ? "Menyimpan…" : "Simpan pengaturan"} disabled={busy} onPress={() => void saveSettings()}/>
       </> : <Text style={s.muted}>Pengaturan belum tersedia.</Text> : tab === "sessions" ? <>
         <Text style={s.kicker}>ENG-P02 · KEAMANAN AKUN</Text><Text style={s.title}>Perangkat & sesi login</Text>

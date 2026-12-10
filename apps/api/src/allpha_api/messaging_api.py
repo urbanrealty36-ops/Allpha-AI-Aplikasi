@@ -6,6 +6,8 @@ from datetime import datetime, timezone
 from typing import Any
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from allpha_api.auth import current_user
 from allpha_api.agent_runtime import AgentRuntime, AgentRuntimeBlocked
@@ -393,6 +395,16 @@ async def create_conversation(payload: ConversationCreate, request: Request, use
             raise HTTPException(404,detail={"code":"RECIPIENT_NOT_AVAILABLE","message":"Penerima tidak tersedia."})
         kind="human"
         participants=[{"user_id":uid,"participant_type":"human"},{"user_id":recipient,"participant_type":"human"}]
+        # A Human pair shares one direct conversation: reopen it instead of fragmenting history.
+        mine=await _db("GET","conversation_participants",params={"select":"conversation_id","user_id":f"eq.{uid}","participant_type":"eq.human","limit":"1000"})
+        mine_ids=sorted({str(row["conversation_id"]) for row in (mine or []) if row.get("conversation_id")})
+        if mine_ids:
+            shared=await _db("GET","conversation_participants",params={"select":"conversation_id","user_id":f"eq.{recipient}","participant_type":"eq.human","conversation_id":f"in.({','.join(mine_ids)})","limit":"1000"})
+            shared_ids=sorted({str(row["conversation_id"]) for row in (shared or []) if row.get("conversation_id")})
+            if shared_ids:
+                existing=await _db("GET","conversations",params={"select":"*","id":f"in.({','.join(shared_ids)})","kind":"eq.human","order":"created_at.asc","limit":"1"})
+                if existing:
+                    return JSONResponse(status_code=200,content={"conversation":jsonable_encoder(existing[0]),"reused":True})
     else:
         agents=await _db("GET","ai_agents",params={"select":"id,created_by,status,visibility","id":f"eq.{payload.agent_id}","limit":"1"})
         if not agents or agents[0].get("status")!="active" or agents[0].get("visibility")!="public":
