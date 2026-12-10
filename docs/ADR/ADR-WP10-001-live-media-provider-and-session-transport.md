@@ -1,6 +1,6 @@
 # ADR-WP10-001 — Live Experience media provider and session transport
 
-- **Status:** PROPOSED — NOT APPROVED
+- **Status:** APPROVED — Product Owner selected LiveKit Cloud (managed) on 2026-12-10
 - **Date:** 2026-11-15
 - **Scope:** WP-10 / ENG-P25 / ENG-P26 (Live Experience, realtime streaming, voice, camera and Stage)
 - **Decision owners:** Product Owner, Platform Architecture, Security/Privacy, Finance/Operations
@@ -35,7 +35,18 @@ The existing ADR-WP04-002 selects Cloudinary for asynchronous uploaded video/aud
 
 ## Decision statement
 
-No Live media provider is selected by this proposal. The decision remains blocked pending Product Owner, Security/Privacy and Finance/Operations approval of provider, deployment model, region, egress, recording and retention.
+**Decision (2026-12-10):** the Product Owner selected **LiveKit Cloud (managed SFU + TURN)** as the Live media transport. Allpha's FastAPI control plane remains canonical for session state, participants, roles, moderation, chat, consent, audit and usage; LiveKit only transports WebRTC media.
+
+Implementation contract:
+- Server configuration (Railway, `apps/api` only): `LIVEKIT_URL` (`wss://<project>.livekit.cloud`), `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`. Nothing reaches Web/Native except a per-participant access token.
+- Adapter: `apps/api/src/allpha_api/live_livekit.py` (create room, issue token, remove participant, update publish permission, delete room, verify webhook). No LiveKit SDK dependency; tokens are HS256 JWTs signed server-side.
+- Tokens: TTL ≤ 300 s, scoped to one room `allpha-live-<session_id>`, identity = Allpha user id. `canPublish` only for host/cohost/speaker/guest and only while the participant's publish permission is not revoked; viewer/moderator are subscribe-only; data channels are closed (chat/reactions go through FastAPI so they are moderated and persisted).
+- Webhook: `POST /v1/live/webhooks/livekit`, JWT signature + body SHA-256 verified, idempotent by LiveKit event id, records participant media minutes in `live_media_participant_usage`. Configure this URL in the LiveKit Cloud dashboard.
+- Going `live` requires a created LiveKit room (`media_state` room_ready/active); ending/cancelling/moderation stop deletes the room; remove/ban disconnects the participant; role change/publish revoke updates LiveKit permissions.
+- Recording/egress: **not enabled** in this decision. Consent capture exists; enabling LiveKit Egress needs a storage target and retention policy in a follow-up ADR.
+- Region: LiveKit Cloud global edge (provider-managed). Pricing/egress budget is billed by LiveKit per participant-minute; usage is metered from webhooks, no credits are debited yet.
+
+Rollback: unset the three variables; the API then refuses to create rooms or issue tokens (`LIVE_MEDIA_PROVIDER_NOT_CONFIGURED`) while chat, invitations, moderation and stage state keep working.
 
 The provider adapter must be replaceable and must not become the source of truth for Allpha session state, participants, roles, permissions, moderation, credits or audit.
 
@@ -99,7 +110,7 @@ At the 2026-11-15 source inspection:
 
 ## Approval checklist
 
-- [ ] Product Owner approves provider/deployment model.
+- [x] Product Owner approves provider/deployment model (LiveKit Cloud, 2026-12-10).
 - [ ] Security/Privacy approves data region, token scopes, consent, recording and retention.
 - [ ] Finance/Operations approves pricing, egress/recording budget, limits and incident ownership.
 - [ ] Architecture approves state-model reconciliation and provider adapter contract.
