@@ -178,6 +178,9 @@ class OpenAICompatibleTextGenerationAdapter:
         )
 
 
+_METERING_SENSITIVITY = {"private": "confidential"}
+
+
 class SupabaseTextGenerationMeteringSink:
     """Persist idempotent generation evidence through the canonical Postgres RPC."""
 
@@ -207,7 +210,10 @@ class SupabaseTextGenerationMeteringSink:
             "agent_id": evidence.agent_id,
             "source_id": evidence.source_id,
             "source_version": evidence.source_version,
-            "sensitivity": evidence.sensitivity,
+            # The canonical metering table classifies data with public/internal/
+            # confidential/restricted. Owner-private model traffic is confidential.
+            "sensitivity": _METERING_SENSITIVITY.get(evidence.sensitivity, evidence.sensitivity),
+            "capability": "text_generation",
             "provider_id": evidence.provider_id,
             "model_id": evidence.model_id,
             "model_version": evidence.model_version,

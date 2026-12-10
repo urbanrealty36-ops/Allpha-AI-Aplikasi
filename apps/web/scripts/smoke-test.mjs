@@ -537,7 +537,8 @@ assert.doesNotMatch(liveStageComponent, /picsum\.photos|2430|3840|Raka Pratama/,
 
 const askAiRoute = readFileSync(new URL("../app/ask-ai/page.tsx", import.meta.url), "utf8");
 const askAiView = readFileSync(new URL("../components/reference-ui/AskAiView.tsx", import.meta.url), "utf8");
-assert.ok(askAiRoute.includes('"/v1/me"') && askAiRoute.includes('"/v1/agents"'), "Ask AI route must load canonical identity and Agent catalog");
+assert.ok(askAiRoute.includes('"/v1/me"') && askAiRoute.includes('"/v1/agent-runtime/chat/agents"'), "Ask AI route must load canonical identity and the owned + published Agent catalog");
+assert.ok(askAiRoute.includes('/v1/agent-runtime/conversations') && askAiRoute.includes('idempotency_key'), "Ask AI turns must go through idempotent Agent Runtime conversations");
 assert.ok(askAiView.includes("onSubmitQuery") && !askAiView.includes("/api/agent/interact"), "Ask AI must not bypass the canonical FastAPI Agent Runtime");
 assert.ok(askAiView.includes("Belum ada percakapan dari Agent Runtime"), "Ask AI must expose an honest empty conversation state");
 

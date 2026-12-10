@@ -24,10 +24,11 @@ interface AskAiViewProps {
   agentName: string;
   humanOwner: string;
   specialty: string;
-  onSubmitQuery?: (query: string) => Promise<{ text: string; jobId: string; conversationId?: string | null; reservedCredits?: number }>;
+  onSubmitQuery?: (query: string) => Promise<{ text: string; jobId: string; conversationId?: string | null; reservedCredits?: number; sender?: string }>;
   onExecuteCreditReward?: (query: string) => void;
   currentUser: HumanProfile;
   availabilityMessage?: string;
+  initialMessages?: Array<{ sender: string; text: string; isAi: boolean; timestamp: string; jobId?: string; conversationId?: string | null }>;
 }
 
 export default function AskAiView({
@@ -38,8 +39,9 @@ export default function AskAiView({
   onSubmitQuery,
   currentUser,
   availabilityMessage = 'Percakapan AI belum tersedia dari layanan Allpha.',
+  initialMessages = [],
 }: AskAiViewProps) {
-  const [messages, setMessages] = useState<Array<{ sender: string; text: string; isAi: boolean; timestamp: string; jobId?: string; conversationId?: string | null }>>([]);
+  const [messages, setMessages] = useState<Array<{ sender: string; text: string; isAi: boolean; timestamp: string; jobId?: string; conversationId?: string | null }>>(initialMessages);
   const [inputValue, setInputValue] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [requestError, setRequestError] = useState('');
@@ -64,7 +66,7 @@ export default function AskAiView({
       const userMessage = { sender: currentUser.name, text, isAi: false, timestamp: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }) };
       setMessages(previous => [...previous, userMessage]);
       const result = await onSubmitQuery(text);
-      setMessages(previous => [...previous, { sender: agentName, text: result.text, isAi: true, timestamp: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }), jobId: result.jobId, conversationId: result.conversationId }]);
+      setMessages(previous => [...previous, { sender: result.sender || agentName, text: result.text, isAi: true, timestamp: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }), jobId: result.jobId, conversationId: result.conversationId }]);
       setInputValue('');
     } catch (cause) {
       setRequestError(cause instanceof Error ? cause.message : 'Pertanyaan belum dapat dikirim ke Agent Runtime.');

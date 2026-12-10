@@ -27,6 +27,11 @@ from allpha_api.account_lifecycle_api import router as account_lifecycle_router
 from allpha_api.interest_graph_api import router as interest_graph_router, catalog_router as interest_catalog_router
 from allpha_api.account_lifecycle_governance_api import router as account_lifecycle_governance_router
 from allpha_api.agent_runtime_api import router as agent_runtime_router
+from allpha_api.agent_conversation_api import (
+    builder_router as agent_builder_router,
+    router as agent_conversation_router,
+    usage_router as ai_usage_router,
+)
 from allpha_api.agent_task_schedule_api import router as agent_task_schedule_router
 from allpha_api.text_generation_adapters import build_text_generation_router_from_environment
 from allpha_api.model_router import TextGenerationRouterUnavailable
@@ -1936,6 +1941,9 @@ app.include_router(admin_media_router)
 app.include_router(knowledge_router)
 app.include_router(knowledge_retrieval_router)
 app.include_router(agent_runtime_router)
+app.include_router(agent_conversation_router)
+app.include_router(agent_builder_router)
+app.include_router(ai_usage_router)
 app.include_router(agent_task_schedule_router)
 app.include_router(workflow_router)
 app.include_router(skill_challenge_router)

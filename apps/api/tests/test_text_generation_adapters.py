@@ -143,6 +143,10 @@ def test_supabase_metering_sink_persists_owner_and_skill_context():
         assert evidence.owner_id == "owner-1"
         assert evidence.agent_id == "agent-1"
         assert evidence.source_id == "skill-1"
+        # Production RPC requires an explicit capability, and the canonical metering
+        # table classifies owner-private traffic as confidential (not "private").
+        assert received["capability"] == "text_generation"
+        assert received["sensitivity"] == "confidential"
         assert evidence.source_version == 3
         assert received["owner_id"] == "owner-1"
         assert received["agent_id"] == "agent-1"

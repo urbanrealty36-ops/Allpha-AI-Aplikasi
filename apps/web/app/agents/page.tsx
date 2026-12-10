@@ -56,6 +56,9 @@ export default function AgentsPage() {
   const [disclosure, setDisclosure] = useState("Agent AI; respons dapat dihasilkan oleh model.");
   const [boundariesText, setBoundariesText] = useState('{"requires_owner_approval_for_external_actions":true,"private_owner_data":"owner_only"}');
   const [visibility, setVisibility] = useState<"private" | "public">("private");
+  const [builderInstruction, setBuilderInstruction] = useState("");
+  const [builderBusy, setBuilderBusy] = useState(false);
+  const [builderNote, setBuilderNote] = useState("");
   const [catalogSkills, setCatalogSkills] = useState<CatalogSkill[]>([]);
   const [catalogCategories, setCatalogCategories] = useState<SkillCatalogResponse["categories"]>([]);
   const [catalogQuery, setCatalogQuery] = useState("");
@@ -146,6 +149,32 @@ export default function AgentsPage() {
     });
     return () => { active = false; listener.subscription.unsubscribe(); };
   }, [supabase, loadAgents]);
+
+  async function generateDraft() {
+    if (!session || builderInstruction.trim().length < 10) { setError("Tulis instruksi minimal 10 karakter untuk Agent Builder."); return; }
+    setBuilderBusy(true); setError(""); setBuilderNote("");
+    try {
+      const response = await fetch(apiBase + "/v1/agent-builder/drafts", {
+        method: "POST",
+        headers: { Authorization: "Bearer " + session.access_token, "Content-Type": "application/json" },
+        body: JSON.stringify({ instruction: builderInstruction.trim(), idempotency_key: crypto.randomUUID() }),
+      });
+      if (!response.ok) throw new Error(await responseError(response));
+      const body = await response.json() as { draft: { handle: string; display_name: string; description: string; persona: Record<string, unknown>; boundaries: Record<string, unknown>; disclosure: string; suggestions?: { catalog_skill_keys?: string[]; tool_keys?: string[] } } };
+      const draft = body.draft;
+      setDisplayName(draft.display_name); setHandle(draft.handle); setDescription(draft.description);
+      setPersonaText(JSON.stringify(draft.persona, null, 2)); setBoundariesText(JSON.stringify(draft.boundaries, null, 2));
+      setDisclosure(draft.disclosure); setVisibility("private");
+      const suggestedSkill = draft.suggestions?.catalog_skill_keys?.find(key => catalogSkills.some(item => item.key === key));
+      if (suggestedSkill) setSelectedCatalogSkill(suggestedSkill);
+      const tools = draft.suggestions?.tool_keys?.length ? " Tool yang disarankan (perlu persetujuan capability): " + draft.suggestions.tool_keys.join(", ") + "." : "";
+      setBuilderNote("Draft dari Agent Builder sudah mengisi formulir. Tinjau, pilih Skill, lalu simpan." + tools);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Draft Agent belum dapat dibuat.");
+    } finally {
+      setBuilderBusy(false);
+    }
+  }
 
   async function createAgent(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -308,6 +337,12 @@ export default function AgentsPage() {
     <div className="agent-workspace">
       <form className="panel agent-create" onSubmit={createAgent}>
         <div className="panel-heading"><span className="section-kicker">IDENTITAS BARU</span><h2>Buat AI Agent</h2><p>Owner berasal dari sesi Supabase yang tervalidasi, bukan dari input browser.</p></div>
+        <section className="catalog-picker" aria-label="Buat Agent dari instruksi">
+          <div className="panel-heading"><span className="section-kicker">AGENT BUILDER</span><h3>Buat dari instruksi</h3><p>Jelaskan Agent yang Anda inginkan. AI menyusun draft identitas, persona, instruksi dan batas; Anda tetap meninjau sebelum menyimpan.</p></div>
+          <label>Instruksi<textarea value={builderInstruction} onChange={(e) => setBuilderInstruction(e.target.value)} maxLength={4000} rows={3} placeholder="Contoh: Agent yang membantu UMKM kuliner menulis caption promosi dan menjawab pertanyaan pelanggan dengan ramah." /></label>
+          <button type="button" className="button-quiet" onClick={() => void generateDraft()} disabled={builderBusy}>{builderBusy ? "Menyusun draft…" : "Susun draft dengan AI"}</button>
+          {builderNote && <p className="notice success" role="status">{builderNote}</p>}
+        </section>
         <label>Nama Agent<input value={displayName} onChange={(e) => setDisplayName(e.target.value)} minLength={2} maxLength={80} required placeholder="Contoh: Asisten Riset" /></label>
         <label>Handle Agent<input value={handle} onChange={(e) => setHandle(e.target.value.toLowerCase())} minLength={3} maxLength={30} pattern="[a-z0-9_]{3,30}" required placeholder="asisten_riset" /><small>3–30 karakter, huruf kecil, angka, underscore.</small></label>
         <label>Deskripsi<textarea value={description} onChange={(e) => setDescription(e.target.value)} maxLength={1000} rows={3} placeholder="Tujuan dan peran Agent." /></label>
@@ -333,7 +368,7 @@ export default function AgentsPage() {
             <p className="agent-description">{agent.description || "Belum ada deskripsi."}</p>{agent.disclosure && <p className="agent-disclosure"><strong>Disclosure:</strong> {agent.disclosure}</p>}
             <div className="detail-line"><span>Relasi</span><strong>Human owner · {agent.ownership?.role ?? "owner"}</strong></div>
             <div className="detail-line"><span>Visibilitas</span><strong>{agent.visibility === "public" ? "Publik" : "Privat"}</strong></div>
-            <div className="agent-card-actions"><a className="agent-passport-link" href={"/agents/" + agent.id + "/studio"}>Buka Agent Studio ↗</a><button className="button-quiet" type="button" onClick={() => setPassportAgent(agent)}>Lihat Passport</button><button className="button-quiet" disabled={saving || agent.status === "archived"} onClick={() => void updateAgent(agent, { status: "active" })}>Aktifkan</button><button className="button-quiet" disabled={saving || agent.status === "archived"} onClick={() => void updateAgent(agent, { status: "draft" })}>Jadikan draft</button><button className="button-danger" disabled={saving || agent.status === "archived"} onClick={() => void updateAgent(agent, { status: "archived" })}>Arsipkan</button></div>
+            <div className="agent-card-actions"><a className="agent-passport-link" href={"/agents/" + agent.id + "/studio"}>Buka Agent Studio ↗</a><a className="agent-passport-link" href={"/ask-ai?agent=" + agent.id}>Chat dengan Agent ↗</a><button className="button-quiet" type="button" onClick={() => setPassportAgent(agent)}>Lihat Passport</button><button className="button-quiet" disabled={saving || agent.status === "archived"} onClick={() => void updateAgent(agent, { status: "active" })}>Aktifkan</button><button className="button-quiet" disabled={saving || agent.status === "archived"} onClick={() => void updateAgent(agent, { status: "draft" })}>Jadikan draft</button><button className="button-danger" disabled={saving || agent.status === "archived"} onClick={() => void updateAgent(agent, { status: "archived" })}>Arsipkan</button></div>
             <div className="runtime-session-panel">
               <div className="agent-card-actions"><button className="button-quiet" disabled={runtimeBusyAgent === agent.id} onClick={() => void createRuntimeSession(agent)}>{runtimeBusyAgent === agent.id ? "Menyimpan sesi…" : "Buat sesi runtime"}</button><button className="button-quiet" disabled={runtimeBusyAgent === agent.id} onClick={() => void loadRuntimeSessions(agent.id)}>{runtimeBusyAgent === agent.id ? "Memuat…" : "Muat sesi & task"}</button></div>
               {(runtimeSessions[agent.id] ?? []).length === 0 && <p className="muted">{runtimeBusyAgent === agent.id ? "Memuat sesi…" : "Belum ada sesi runtime. Buat sesi untuk mulai mengelola task."}</p>}
