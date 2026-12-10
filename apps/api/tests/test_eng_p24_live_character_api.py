@@ -145,3 +145,8 @@ def test_declared_capabilities_never_claim_lip_sync_without_visemes():
     caps = api._declared_capabilities(PREVIEW_ASSET)
     assert caps["lip_sync_supported"] is False
     assert caps["skeletal_rig"] == "not_declared"
+
+
+def test_admin_terminate_requires_operator_scope():
+    response = _client(OWNER).post(f"/v1/admin/live-characters/sessions/{SESSION}/terminate", json={"reason": "melanggar kebijakan"})
+    assert response.status_code in (401, 403, 503)

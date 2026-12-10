@@ -766,6 +766,7 @@ export default function OperationsPage() {
       <Link className="nav" href="/billing-governance">◇ &nbsp; Billing & Stripe Governance</Link>
       {operator?.scopes.includes("platform:account_lifecycle.manage") && <a className="nav" href="#account-lifecycle">◇ &nbsp; Account Lifecycle Governance</a>}
       <Link className="nav" href="/community-moderation">◈ &nbsp; Moderasi komunitas</Link>
+      <Link className="nav" href="/live-characters">◈ &nbsp; Live AI Character</Link>
       {operator?.scopes.includes("platform:operations.read") && <a className="nav" href="#media-operations">▣ &nbsp; Media operations</a>}
       <a className="nav" href="#operator-access">◎ &nbsp; Operator access</a>
       {canManage && <a className="nav" href="#operator-grants">◇ &nbsp; Operator grants</a>}

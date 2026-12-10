@@ -35,9 +35,11 @@ from allpha_api.agent_runtime_store import AgentRuntimePersistenceError
 from allpha_api.auth import current_user
 from allpha_api.memory_coordinator import MemoryCoordinator, MemoryDenied, MemoryUnavailable
 from allpha_api.model_router import TextGenerationRequest, TextGenerationRouterUnavailable
+from allpha_api.operator_security import require_operator_scope, write_operator_audit
 from allpha_api.spatial_manifest_api import _signed_asset_url
 
 router = APIRouter(prefix="/v1/live-characters", tags=["live-ai-character"])
+admin_router = APIRouter(prefix="/v1/admin/live-characters", tags=["live-ai-character-admin"])
 TIMEOUT = httpx.Timeout(12, connect=3)
 PRESENCE_WINDOW_SECONDS = 45
 SIGNED_ASSET_TTL_SECONDS = 900
@@ -812,3 +814,54 @@ async def stream_events(session_id: uuid.UUID, request: Request, after_seq: int 
 
     return StreamingResponse(events(), media_type="text/event-stream", headers={
         "Cache-Control": "no-cache, no-transform", "Connection": "keep-alive", "X-Accel-Buffering": "no"})
+
+
+# ---------------------------------------------------------------------------
+# Super Admin: monitor and terminate (moderation) — scoped and audited
+# ---------------------------------------------------------------------------
+
+class TerminateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: str = Field(min_length=8, max_length=500)
+
+
+@admin_router.get("/sessions")
+async def admin_list_sessions(
+    status: Literal["active", "closed", "all"] = "active", limit: int = Query(50, ge=1, le=200),
+    operator: dict[str, Any] = Depends(require_operator_scope("platform:content.moderate")),
+) -> dict[str, Any]:
+    params = {"select": SESSION_FIELDS, "order": "last_activity_at.desc", "limit": str(limit)}
+    if status == "active":
+        params["status"] = "in.(lobby,live,paused)"
+    elif status == "closed":
+        params["status"] = "in.(ended,failed)"
+    rows = await _db("GET", "live_character_sessions", params=params) or []
+    agent_ids = sorted({str(row["agent_id"]) for row in rows})
+    agents = await _db("GET", "ai_agents", params={
+        "select": "id,display_name,handle", "id": f"in.({','.join(agent_ids)})"}) if agent_ids else []
+    by_id = {str(a["id"]): a for a in agents or []}
+    return {"items": [{**row, "agent": by_id.get(str(row["agent_id"]))} for row in rows]}
+
+
+@admin_router.get("/sessions/{session_id}/events")
+async def admin_session_events(
+    session_id: uuid.UUID, after_seq: int = Query(0, ge=0),
+    operator: dict[str, Any] = Depends(require_operator_scope("platform:content.moderate")),
+) -> dict[str, Any]:
+    session = await _session_row(session_id)
+    return {"session": session, "items": await _events_after(str(session_id), after_seq, 500)}
+
+
+@admin_router.post("/sessions/{session_id}/terminate")
+async def admin_terminate_session(
+    session_id: uuid.UUID, payload: TerminateRequest, request: Request,
+    operator: dict[str, Any] = Depends(require_operator_scope("platform:content.moderate")),
+) -> dict[str, Any]:
+    await _session_row(session_id)
+    result = await _apply(str(session_id), actor_type="system", event_type="session.status",
+                          payload={"reason": "terminated_by_moderation", "moderation_note": payload.reason[:500]},
+                          next_status="failed")
+    await write_operator_audit(request, actor_user_id=str(operator["id"]), action="live_character.session.terminate",
+                               outcome="allowed", resource_type="live_character_session", resource_id=str(session_id),
+                               metadata={"reason_length": len(payload.reason)})
+    return {"session": result["session"], "event": result["event"]}
