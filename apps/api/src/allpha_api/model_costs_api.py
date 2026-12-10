@@ -472,3 +472,142 @@ async def archive_model_cost_config(
         metadata={"provider_id": item["provider_id"], "model_id": item["model_id"], "pricing_version": item["pricing_version"], "reason": payload.reason},
     )
     return {"item": item, "runtime_enabled": False}
+
+
+# ---------------------------------------------------------------------------
+# AI Credit policy governance (ENG-P09/ENG-P30 boundary)
+#
+# The text-generation credit ledger only reserves/settles against an *approved*
+# ``credit_policy_versions`` row. Operators draft a policy here and a separate
+# high-risk approval activates it. Approving never sets provider secrets.
+# ---------------------------------------------------------------------------
+_CREDIT_POLICY_FIELDS = (
+    "policy_version,credit_scheme_version,approval_reference,status,configuration,"
+    "created_by,approved_by,approved_at,effective_at,expires_at,created_at"
+)
+
+
+class CreditCapabilityTariff(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    tariff_version: str = Field(min_length=1, max_length=80, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]*$")
+    usage_unit: Literal["request"] = "request"
+    credits_per_usage_unit: int = Field(ge=1, le=1_000_000)
+    cost_unit: str = Field(min_length=2, max_length=40)
+    cost_pricing_version: str = Field(min_length=1, max_length=80, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]*$")
+    max_cost_microunits: int = Field(gt=0, le=9_000_000_000_000)
+
+
+class CreditEntitlement(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    max_credits_per_request: int = Field(ge=1, le=1_000_000)
+    max_concurrent_reservations: int = Field(ge=1, le=100)
+
+
+class CreditPolicyCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    policy_version: str = Field(min_length=1, max_length=80, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]*$")
+    credit_scheme_version: str = Field(min_length=1, max_length=80, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]*$")
+    approval_reference: str = Field(min_length=8, max_length=160)
+    capabilities: dict[str, CreditCapabilityTariff] = Field(min_length=1, max_length=20)
+    entitlements: dict[str, CreditEntitlement] = Field(min_length=1, max_length=20)
+    free_monthly_allowance_credits: int = Field(default=0, ge=0, le=1_000_000)
+    max_grant_credits: int = Field(default=0, ge=0, le=1_000_000)
+    expires_at: datetime | None = None
+
+    @field_validator("capabilities", "entitlements")
+    @classmethod
+    def validate_keys(cls, value: dict[str, Any]) -> dict[str, Any]:
+        for key in value:
+            if not (1 <= len(key) <= 80) or not all(ch.isalnum() or ch in "._:-" for ch in key):
+                raise ValueError("capability/entitlement keys must be 1-80 safe characters")
+        return value
+
+
+class CreditPolicyApproval(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: str = Field(min_length=8, max_length=500)
+
+
+@router.get("/credit-policies", name="list_credit_policies")
+async def list_credit_policies(
+    operator: dict[str, Any] = Depends(require_operator_scope("platform:operations.read")),
+) -> dict[str, Any]:
+    rows = await privileged_rest_request("GET", "credit_policy_versions", params={
+        "select": _CREDIT_POLICY_FIELDS, "order": "created_at.desc", "limit": "50",
+    })
+    return {"items": rows or []}
+
+
+@router.post("/credit-policies", status_code=201, name="create_credit_policy_draft")
+async def create_credit_policy_draft(
+    payload: CreditPolicyCreate,
+    request: Request,
+    operator: dict[str, Any] = Depends(require_operator_scope("platform:capabilities.review")),
+) -> dict[str, Any]:
+    if payload.free_monthly_allowance_credits > payload.max_grant_credits:
+        raise HTTPException(status_code=422, detail={"code": "CREDIT_ALLOWANCE_EXCEEDS_GRANT_LIMIT",
+                            "message": "Alokasi bulanan tidak boleh melebihi batas grant."})
+    configuration: dict[str, Any] = {
+        "capabilities": {key: value.model_dump() for key, value in payload.capabilities.items()},
+        "entitlements": {key: value.model_dump() for key, value in payload.entitlements.items()},
+        "allow_success_settlement": True,
+        "allow_definitive_failure_release": True,
+        "allow_grants": payload.max_grant_credits > 0,
+        "allowed_grant_types": ["promotional_grant"] if payload.max_grant_credits > 0 else [],
+        "max_grant_credits": payload.max_grant_credits,
+        "free_monthly_allowance_credits": payload.free_monthly_allowance_credits,
+    }
+    rows = await privileged_rest_request("POST", "credit_policy_versions", params={"select": _CREDIT_POLICY_FIELDS}, body={
+        "policy_version": payload.policy_version, "credit_scheme_version": payload.credit_scheme_version,
+        "approval_reference": payload.approval_reference, "status": "draft", "configuration": configuration,
+        "created_by": operator["id"], "expires_at": payload.expires_at.isoformat() if payload.expires_at else None,
+    }, prefer="return=representation")
+    if not rows:
+        raise HTTPException(status_code=409, detail={"code": "CREDIT_POLICY_CREATE_CONFLICT", "message": "Versi credit policy sudah ada."})
+    await write_operator_audit(
+        request, actor_user_id=operator["id"], action="credit_policy.draft_create", outcome="allowed",
+        resource_type="credit_policy_version", resource_id=payload.policy_version,
+        metadata={"credit_scheme_version": payload.credit_scheme_version, "capabilities": sorted(payload.capabilities),
+                  "entitlements": sorted(payload.entitlements), "free_monthly_allowance_credits": payload.free_monthly_allowance_credits},
+    )
+    return {"item": rows[0]}
+
+
+@router.post("/credit-policies/{policy_version}/approve", name="approve_credit_policy")
+async def approve_credit_policy(
+    policy_version: str,
+    payload: CreditPolicyApproval,
+    request: Request,
+    operator: dict[str, Any] = Depends(require_operator_scope("platform:capabilities.review.high_risk")),
+) -> dict[str, Any]:
+    now = datetime.now(timezone.utc).isoformat()
+    rows = await privileged_rest_request("PATCH", "credit_policy_versions", params={
+        "policy_version": f"eq.{policy_version}", "status": "eq.draft", "select": _CREDIT_POLICY_FIELDS,
+    }, body={"status": "approved", "approved_by": operator["id"], "approved_at": now, "effective_at": now},
+        prefer="return=representation")
+    if not rows:
+        raise HTTPException(status_code=409, detail={"code": "CREDIT_POLICY_NOT_DRAFT", "message": "Hanya credit policy berstatus draft yang dapat disetujui."})
+    await write_operator_audit(
+        request, actor_user_id=operator["id"], action="credit_policy.approve", outcome="allowed",
+        resource_type="credit_policy_version", resource_id=policy_version, metadata={"reason": payload.reason},
+    )
+    return {"item": rows[0], "message": "Credit policy disetujui. Railway harus memakai ALLPHA_TEXTGEN_CREDIT_* yang cocok."}
+
+
+@router.post("/credit-policies/{policy_version}/retire", name="retire_credit_policy")
+async def retire_credit_policy(
+    policy_version: str,
+    payload: CreditPolicyApproval,
+    request: Request,
+    operator: dict[str, Any] = Depends(require_operator_scope("platform:capabilities.review.high_risk")),
+) -> dict[str, Any]:
+    rows = await privileged_rest_request("PATCH", "credit_policy_versions", params={
+        "policy_version": f"eq.{policy_version}", "status": "in.(draft,approved)", "select": _CREDIT_POLICY_FIELDS,
+    }, body={"status": "retired"}, prefer="return=representation")
+    if not rows:
+        raise HTTPException(status_code=409, detail={"code": "CREDIT_POLICY_NOT_ACTIVE", "message": "Credit policy tidak dapat dipensiunkan."})
+    await write_operator_audit(
+        request, actor_user_id=operator["id"], action="credit_policy.retire", outcome="allowed",
+        resource_type="credit_policy_version", resource_id=policy_version, metadata={"reason": payload.reason},
+    )
+    return {"item": rows[0]}
