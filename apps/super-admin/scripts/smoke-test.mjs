@@ -50,3 +50,7 @@ assert.ok(receiptReconciliation.includes("/register"), "Receipt reconciliation m
 assert.ok(receiptReconciliation.includes("Daftarkan sebagai karantina"), "Receipt registration must explicitly remain quarantined");
 assert.ok(receiptReconciliation.includes("URL bukti visual/semantik"), "Category assignment must capture evidence URI");
 assert.ok(receiptReconciliation.includes("izin operator akan divalidasi ulang oleh FastAPI"), "Operator authorization must remain server-side");
+
+const liveStageGovernance = readFileSync(new URL("../app/live-stage/page.tsx", import.meta.url), "utf8");
+assert.ok(liveStageGovernance.includes("/v1/admin/live/sessions") && liveStageGovernance.includes("/v1/admin/live/reports") && liveStageGovernance.includes("/stop"), "Live Stage governance must use the canonical operator API for sessions, emergency stop and reports");
+assert.ok(liveStageGovernance.includes("platform:content.moderate") && !liveStageGovernance.includes(".from("), "Live Stage governance must require the moderation scope and never query Supabase tables directly");

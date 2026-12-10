@@ -767,6 +767,7 @@ export default function OperationsPage() {
       {operator?.scopes.includes("platform:account_lifecycle.manage") && <a className="nav" href="#account-lifecycle">◇ &nbsp; Account Lifecycle Governance</a>}
       <Link className="nav" href="/community-moderation">◈ &nbsp; Moderasi komunitas</Link>
       <Link className="nav" href="/live-characters">◈ &nbsp; Live AI Character</Link>
+      <Link className="nav" href="/live-stage">◈ &nbsp; Live Stage</Link>
       {operator?.scopes.includes("platform:operations.read") && <a className="nav" href="#media-operations">▣ &nbsp; Media operations</a>}
       <a className="nav" href="#operator-access">◎ &nbsp; Operator access</a>
       {canManage && <a className="nav" href="#operator-grants">◇ &nbsp; Operator grants</a>}
